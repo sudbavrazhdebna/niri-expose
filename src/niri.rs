@@ -150,9 +150,7 @@ use crate::layer::mapped::LayerSurfaceRenderElement;
 use crate::layer::MappedLayer;
 use crate::layout::tile::TileRenderElement;
 use crate::layout::workspace::{Workspace, WorkspaceId};
-use crate::layout::{
-    HitType, Layout, LayoutElement as _, LayoutElementRenderElement, MonitorRenderElement,
-};
+use crate::layout::{HitType, Layout, LayoutElement, LayoutElementRenderElement, MonitorRenderElement};
 use crate::niri_render_elements;
 use crate::protocols::ext_workspace::{self, ExtWorkspaceManagerState};
 use crate::protocols::foreign_toplevel::{self, ForeignToplevelManagerState};
@@ -4506,6 +4504,14 @@ impl Niri {
         // Don't draw the focus ring on the workspaces while interactively moving above those
         // workspaces, since the interactively-moved window already has a focus ring.
         let focus_ring = !self.layout.interactive_move_is_moving_above_output(output);
+        let hovered = if self.layout.is_expose_open_on_output(output)
+            && self.pointer_visibility.is_visible()
+            && self.output_under_cursor().as_ref() == Some(output)
+        {
+            self.window_under_cursor().map(LayoutElement::id)
+        } else {
+            None
+        };
 
         // Get monitor elements.
         let mon = self.layout.monitor_for_output(output).unwrap();
@@ -4581,10 +4587,13 @@ impl Niri {
 
             mon.render_insert_hint_between_workspaces(ctx.renderer, &mut |elem| push(elem.into()));
 
-            self.layout
-                .render_workspaces_for_output(ctx.r(), output, focus_ring, &mut |elem| {
-                    push(elem.into())
-                });
+            self.layout.render_workspaces_for_output(
+                ctx.r(),
+                output,
+                focus_ring,
+                hovered,
+                &mut |elem| push(elem.into()),
+            );
 
             push_popups_from_layer!(Layer::Top);
             push_normal_from_layer!(Layer::Top);
@@ -4625,10 +4634,13 @@ impl Niri {
                 push_popups_from_layer!(Layer::Background, ns, xray_pos, process!(geo));
             }
 
-            self.layout
-                .render_workspaces_for_output(ctx.r(), output, focus_ring, &mut |elem| {
-                    push(elem.into())
-                });
+            self.layout.render_workspaces_for_output(
+                ctx.r(),
+                output,
+                focus_ring,
+                hovered,
+                &mut |elem| push(elem.into()),
+            );
 
             for (ws, geo) in mon.workspaces_with_render_geo() {
                 // The render element namespace. This will be set to the workspace index for

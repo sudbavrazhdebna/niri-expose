@@ -10,7 +10,7 @@ use smithay::backend::renderer::element::utils::{
 use smithay::output::Output;
 use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
 
-use super::expose::{caption_alpha, ExposeWindow};
+use super::expose::{caption_alpha, window_gap, ExposeWindow, WINDOW_GAP};
 use super::insert_hint_element::{InsertHintElement, InsertHintRenderElement};
 use super::scrolling::{Column, ColumnWidth};
 use super::tile::{Tile, TileRenderElement};
@@ -1100,7 +1100,7 @@ impl<W: LayoutElement> Monitor<W> {
         let targets = super::expose::arrange(
             &sizes,
             self.working_area,
-            16.,
+            WINDOW_GAP,
             self.options.expose.captions_enabled(),
         );
         if let Some(expose) = &self.expose {
@@ -1936,6 +1936,7 @@ impl<W: LayoutElement> Monitor<W> {
         &self,
         mut ctx: RenderCtx<R>,
         focus_ring: bool,
+        hovered: Option<&W::Id>,
         push: &mut dyn FnMut(MonitorRenderElement<R>),
     ) {
         let _span = tracy_client::span!("Monitor::render_workspaces");
@@ -1945,6 +1946,11 @@ impl<W: LayoutElement> Monitor<W> {
             let progress = expose.animation.clamped_value();
             let settings = self.options.expose;
             let caption_alpha = caption_alpha(expose.open, progress, expose.area, settings);
+            let hover_growth = if expose.open && expose.animation.is_done() {
+                window_gap(expose.area, expose.windows.len(), WINDOW_GAP)
+            } else {
+                0.
+            };
             for (idx, window) in expose.windows.iter().enumerate().rev() {
                 let Some(tile) = self
                     .workspaces
@@ -1954,7 +1960,12 @@ impl<W: LayoutElement> Monitor<W> {
                 else {
                     continue;
                 };
-                let geo = window.geometry(progress);
+                let growth = if hovered == Some(&window.id) {
+                    hover_growth
+                } else {
+                    0.
+                };
+                let geo = window.render_geometry(progress, growth);
                 if let Some(caption) = window.render_caption(
                     ctx.r(),
                     tile.window(),

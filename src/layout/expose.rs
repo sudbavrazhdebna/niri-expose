@@ -22,6 +22,7 @@ use crate::render_helpers::RenderCtx;
 
 const CAPTION_SPACE: f64 = 30.;
 const CAPTION_GAP: f64 = 6.;
+pub(super) const WINDOW_GAP: f64 = 16.;
 
 #[derive(Debug)]
 pub(super) struct ExposeWindow<I> {
@@ -42,6 +43,17 @@ impl<I> ExposeWindow<I> {
                 self.origin_size.h + (self.target.size.h - self.origin_size.h) * progress,
             )),
         )
+    }
+
+    pub(super) fn render_geometry(
+        &self,
+        progress: f64,
+        hover_growth: f64,
+    ) -> Rectangle<f64, Logical> {
+        let rect = self.geometry(progress);
+        let scale = 1. + 0.04_f64.min(hover_growth / rect.size.w.max(rect.size.h).max(1.));
+        let size = rect.size.upscale(scale);
+        Rectangle::new(rect.loc - (size - rect.size).to_point().downscale(2.), size)
     }
 
     pub(super) fn render_caption<R: NiriRenderer>(
@@ -277,7 +289,12 @@ impl<W: LayoutElement> Layout<W> {
         let area = mon.working_area;
         let mut windows = self.all_outputs_expose_windows(&output);
         let sizes: Vec<_> = windows.iter().map(|window| window.size).collect();
-        let targets = arrange(&sizes, area, 16., self.options.expose.captions_enabled());
+        let targets = arrange(
+            &sizes,
+            area,
+            WINDOW_GAP,
+            self.options.expose.captions_enabled(),
+        );
         if let Some(previous) = &self.all_outputs_expose {
             let offset = (previous.output.current_location() - output.current_location()).to_f64();
             let progress = previous.animation.clamped_value();
@@ -524,6 +541,7 @@ impl<W: LayoutElement> Layout<W> {
         mut ctx: RenderCtx<R>,
         output: &Output,
         focus_ring: bool,
+        hovered: Option<&W::Id>,
         push: &mut dyn FnMut(MonitorRenderElement<R>),
     ) {
         if let Some(expose) = self
@@ -535,6 +553,11 @@ impl<W: LayoutElement> Layout<W> {
             let progress = expose.animation.clamped_value();
             let settings = self.options.expose;
             let caption_alpha = caption_alpha(expose.open, progress, expose.area, settings);
+            let hover_growth = if expose.open && expose.animation.is_done() {
+                window_gap(expose.area, expose.windows.len(), WINDOW_GAP)
+            } else {
+                0.
+            };
             for (idx, window) in expose.windows.iter().enumerate().rev() {
                 let Some(tile) = self
                     .workspaces()
@@ -543,7 +566,12 @@ impl<W: LayoutElement> Layout<W> {
                 else {
                     continue;
                 };
-                let rect = window.geometry(progress);
+                let growth = if hovered == Some(&window.id) {
+                    hover_growth
+                } else {
+                    0.
+                };
+                let rect = window.render_geometry(progress, growth);
                 if let Some(caption) = window.render_caption(
                     ctx.r(),
                     tile.window(),
@@ -582,7 +610,7 @@ impl<W: LayoutElement> Layout<W> {
                 );
             }
         } else if let Some(mon) = self.monitor_for_output(output) {
-            mon.render_workspaces(ctx, focus_ring, push);
+            mon.render_workspaces(ctx, focus_ring, hovered, push);
         }
     }
 }
@@ -652,6 +680,13 @@ fn caption_space(area: Rectangle<f64, Logical>, captions_enabled: bool) -> f64 {
     }
 }
 
+pub(super) fn window_gap(area: Rectangle<f64, Logical>, count: usize, gap: f64) -> f64 {
+    gap.min(area.size.w / (count + 3) as f64)
+        .min(area.size.w / 4.)
+        .min(area.size.h / 4.)
+        .max(0.)
+}
+
 pub(super) fn caption_alpha(
     open: bool,
     progress: f64,
@@ -678,11 +713,7 @@ pub(super) fn arrange(
         return Vec::new();
     }
 
-    let gap = gap
-        .min(area.size.w / (sizes.len() + 3) as f64)
-        .min(area.size.w / 4.)
-        .min(area.size.h / 4.)
-        .max(0.);
+    let gap = window_gap(area, sizes.len(), gap);
     let available: Size<f64, Logical> = Size::from((
         (area.size.w - 2. * gap).max(1.),
         (area.size.h - 2. * gap).max(1.),

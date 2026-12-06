@@ -1,14 +1,15 @@
 use niri_config::gestures::HotCorners;
 use niri_config::output::Output as OutputConfig;
 use niri_config::{Action, BlockOutFrom, Color, Config, WindowRule};
-use smithay::backend::input::Keycode;
+use smithay::backend::input::{InputTime, Keycode};
 use smithay::backend::renderer::element::{Element as _, Id};
 use smithay::backend::renderer::Color32F;
+use smithay::input::pointer::MotionEvent;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
     Anchor, KeyboardInteractivity,
 };
-use smithay::utils::{Physical, Point, Rectangle, Size};
+use smithay::utils::{Logical, Physical, Point, Rectangle, Size, SERIAL_COUNTER};
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::client::{ClientId, LayerConfigureProps};
@@ -31,6 +32,79 @@ fn create_window(f: &mut Fixture, id: ClientId) -> WlSurface {
     window.ack_last_and_commit();
     f.double_roundtrip(id);
     surface
+}
+
+#[test]
+fn egl_expose_enlarges_the_thumbnail_under_the_pointer() {
+    for all_outputs in [false, true] {
+        let mut config = Config::default();
+        config.animations.expose_open_close.0.off = true;
+        let mut f = Fixture::with_config(config);
+        f.niri_state().backend.headless().add_renderer().unwrap();
+        f.add_output(1, (1280, 720));
+        let output = f.niri_output(1);
+        let client = f.add_client();
+        create_window(&mut f, client);
+        let window = f.niri().layout.windows().next().unwrap().1;
+        let id = Id::from_wayland_resource(window.toplevel().wl_surface());
+
+        if all_outputs {
+            f.niri().layout.toggle_expose_all_outputs();
+        } else {
+            f.niri().layout.open_expose();
+        }
+        f.niri_complete_animations();
+
+        let render = |f: &mut Fixture| {
+            f.niri().update_render_elements(Some(&output));
+            let state = f.niri_state();
+            state
+                .backend
+                .with_primary_renderer(|renderer| {
+                    state
+                        .niri
+                        .render_to_vec(
+                            RenderCtx {
+                                renderer,
+                                target: RenderTarget::Output,
+                                xray: None,
+                            },
+                            &output,
+                            false,
+                        )
+                        .into_iter()
+                        .find(|elem| *elem.id() == id)
+                        .unwrap()
+                        .geometry(1.0.into())
+                })
+                .unwrap()
+        };
+        let move_pointer = |f: &mut Fixture, location: Point<f64, Logical>| {
+            let state = f.niri_state();
+            let pointer = state.niri.seat.get_pointer().unwrap();
+            pointer.motion(
+                state,
+                None,
+                &MotionEvent {
+                    location,
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: InputTime::from_millis(0),
+                },
+            );
+        };
+        move_pointer(&mut f, (0., 0.).into());
+        let base = render(&mut f);
+        let center = base.loc + base.size.downscale(2).to_point();
+        move_pointer(&mut f, center.to_f64().to_logical(1.));
+        let enlarged = render(&mut f);
+        assert!(enlarged.size.w > base.size.w);
+        assert!(enlarged.size.h > base.size.h);
+        let enlarged_center = enlarged.loc + enlarged.size.downscale(2).to_point();
+        assert!((center.x - enlarged_center.x).abs() <= 1);
+        assert!((center.y - enlarged_center.y).abs() <= 1);
+        move_pointer(&mut f, (0., 0.).into());
+        assert_eq!(render(&mut f), base);
+    }
 }
 
 #[test]
@@ -84,6 +158,7 @@ fn egl_expose_titles_follow_window_metadata_and_capture_rules() {
                         },
                         &output,
                         false,
+                        None,
                         &mut |elem| elements.push((elem.id().clone(), elem.geometry(scale.into()))),
                     );
                 })
@@ -326,6 +401,7 @@ fn egl_all_outputs_expose_preserves_geometry_across_output_scales() {
                 },
                 &host,
                 false,
+                None,
                 &mut |elem| {
                     if let Some((id, rect)) = expected.iter().find(|(id, _)| *id == *elem.id()) {
                         let actual = elem.geometry(1.0.into());
