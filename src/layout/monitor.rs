@@ -10,7 +10,7 @@ use smithay::backend::renderer::element::utils::{
 use smithay::output::Output;
 use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
 
-use super::expose::ExposeWindow;
+use super::expose::{title_alpha, ExposeWindow};
 use super::insert_hint_element::{InsertHintElement, InsertHintRenderElement};
 use super::scrolling::{Column, ColumnWidth};
 use super::tile::{Tile, TileRenderElement};
@@ -23,6 +23,7 @@ use crate::animation::{Animation, Clock};
 use crate::input::swipe_tracker::SwipeTracker;
 use crate::layout::RenderLayer;
 use crate::niri_render_elements;
+use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::scale_override::ScaleOverrideRenderElement;
 use crate::render_helpers::shadow::ShadowRenderElement;
@@ -201,6 +202,7 @@ niri_render_elements! {
         Workspace = CropRenderElement<WorkspaceRenderElement<R>>,
         Expose = TileRenderElement<R>,
         ExposeAtSourceScale = ScaleOverrideRenderElement<TileRenderElement<R>>,
+        ExposeTitle = PrimaryGpuTextureRenderElement,
         InsertHint = CropRenderElement<InsertHintRenderElement>,
         UncroppedInsertHint = InsertHintRenderElement,
         Shadow = ShadowRenderElement,
@@ -1084,6 +1086,7 @@ impl<W: LayoutElement> Monitor<W> {
                             target: Rectangle::default(),
                             size: tile.tile_size(),
                             origin_size: tile.tile_size().upscale(zoom),
+                            title: Default::default(),
                         },
                     )
                 })
@@ -1932,6 +1935,7 @@ impl<W: LayoutElement> Monitor<W> {
         let scale = self.scale.fractional_scale();
         if let Some(expose) = &self.expose {
             let progress = expose.animation.clamped_value();
+            let title_alpha = title_alpha(expose.open, progress, expose.area);
             for (idx, window) in expose.windows.iter().enumerate().rev() {
                 let Some(tile) = self
                     .workspaces
@@ -1942,6 +1946,11 @@ impl<W: LayoutElement> Monitor<W> {
                     continue;
                 };
                 let geo = window.geometry(progress);
+                if let Some(title) =
+                    window.render_title(ctx.r(), tile.window(), geo, scale, title_alpha)
+                {
+                    push(title);
+                }
                 let zoom_x = geo.size.w / tile.tile_size().w.max(1.);
                 let zoom_y = geo.size.h / tile.tile_size().h.max(1.);
                 tile.render_expose(

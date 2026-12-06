@@ -50,6 +50,7 @@ pub mod snapshot;
 pub mod solid_color;
 pub mod surface;
 pub mod texture;
+pub mod window_title;
 pub mod xray;
 
 /// A rendering context.

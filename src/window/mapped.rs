@@ -626,6 +626,10 @@ impl LayoutElement for Mapped {
         &self.window
     }
 
+    fn with_title<T>(&self, f: impl FnOnce(Option<&str>) -> T) -> T {
+        with_toplevel_role(self.toplevel(), |role| f(role.title.as_deref()))
+    }
+
     fn update_config(&mut self, blur_config: niri_config::Blur) {
         self.blur_config = blur_config;
     }

@@ -137,6 +137,11 @@ pub trait LayoutElement {
     /// Unique ID of this element.
     fn id(&self) -> &Self::Id;
 
+    /// Reads the current window title, when available.
+    fn with_title<T>(&self, f: impl FnOnce(Option<&str>) -> T) -> T {
+        f(None)
+    }
+
     /// Updates the config for the element.
     fn update_config(&mut self, blur_config: niri_config::Blur) {
         let _ = blur_config;

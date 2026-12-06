@@ -1,6 +1,6 @@
 use niri_config::gestures::HotCorners;
 use niri_config::output::Output as OutputConfig;
-use niri_config::{Action, Color, Config};
+use niri_config::{Action, BlockOutFrom, Color, Config, WindowRule};
 use smithay::backend::input::Keycode;
 use smithay::backend::renderer::element::{Element as _, Id};
 use smithay::backend::renderer::Color32F;
@@ -8,7 +8,7 @@ use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_lay
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
     Anchor, KeyboardInteractivity,
 };
-use smithay::utils::{Point, Rectangle, Size};
+use smithay::utils::{Physical, Point, Rectangle, Size};
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::client::{ClientId, LayerConfigureProps};
@@ -31,6 +31,97 @@ fn create_window(f: &mut Fixture, id: ClientId) -> WlSurface {
     window.ack_last_and_commit();
     f.double_roundtrip(id);
     surface
+}
+
+#[test]
+fn egl_expose_titles_follow_window_metadata_and_capture_rules() {
+    for all_outputs in [false, true] {
+        let mut config = Config::default();
+        config.layout.border.off = true;
+        config.layout.focus_ring.off = true;
+        config.animations.expose_open_close.0.off = true;
+        config.window_rules.push(WindowRule {
+            block_out_from: Some(BlockOutFrom::ScreenCapture),
+            ..Default::default()
+        });
+        let mut f = Fixture::with_config(config);
+        f.niri_state().backend.headless().add_renderer().unwrap();
+        f.add_output(1, (1280, 720));
+        let output = f.niri_output(1);
+        let scale = 1.25;
+        output.change_current_state(
+            None,
+            None,
+            Some(smithay::output::Scale::Fractional(scale)),
+            None,
+        );
+        f.niri().layout.update_output_size(&output);
+        let client = f.add_client();
+        let surface = create_window(&mut f, client);
+        let window = f.niri().layout.windows().next().unwrap().1;
+        let window_id = Id::from_wayland_resource(window.toplevel().wl_surface());
+
+        if all_outputs {
+            f.niri().layout.toggle_expose_all_outputs();
+        } else {
+            f.niri().layout.open_expose();
+        }
+        f.niri_complete_animations();
+
+        let render = |f: &mut Fixture, target| {
+            f.niri().update_render_elements(Some(&output));
+            let state = f.niri_state();
+            let mut elements = Vec::new();
+            state
+                .backend
+                .with_primary_renderer(|renderer| {
+                    state.niri.layout.render_workspaces_for_output(
+                        RenderCtx {
+                            renderer,
+                            target,
+                            xray: None,
+                        },
+                        &output,
+                        false,
+                        &mut |elem| elements.push((elem.id().clone(), elem.geometry(scale.into()))),
+                    );
+                })
+                .unwrap();
+            elements
+        };
+
+        let initial = render(&mut f, RenderTarget::Output);
+        let preview = initial.iter().find(|(id, _)| *id == window_id).unwrap().1;
+        let labels = |elements: Vec<(Id, Rectangle<i32, Physical>)>| {
+            elements
+                .into_iter()
+                .filter(|(_, geo)| geo.loc.y >= preview.loc.y + preview.size.h)
+                .collect::<Vec<_>>()
+        };
+        assert!(labels(initial).is_empty());
+
+        let long = "Длинный заголовок окна · ".repeat(100);
+        f.client(client).window(&surface).set_title(&long);
+        f.roundtrip(client);
+        let full = labels(render(&mut f, RenderTarget::Output));
+        assert_eq!(full.len(), 1);
+        let (_, full_geo) = &full[0];
+        assert!(full_geo.loc.x >= preview.loc.x - 1);
+        assert!(full_geo.loc.x + full_geo.size.w <= preview.loc.x + preview.size.w + 1);
+        assert!(full_geo.loc.y + full_geo.size.h < 720);
+        assert!(labels(render(&mut f, RenderTarget::ScreenCapture)).is_empty());
+
+        f.client(client).window(&surface).set_title("Документ");
+        f.roundtrip(client);
+        let short = labels(render(&mut f, RenderTarget::Output));
+        assert_eq!(short.len(), 1);
+        assert_ne!(short[0].0, full[0].0);
+        assert!(short[0].1.size.w < full_geo.size.w);
+
+        f.client(client).window(&surface).set_title(" ");
+        f.roundtrip(client);
+        assert!(labels(render(&mut f, RenderTarget::Output)).is_empty());
+    }
 }
 
 #[test]
@@ -215,10 +306,10 @@ fn egl_all_outputs_expose_preserves_geometry_across_output_scales() {
         .map(|tile| Id::from_wayland_resource(tile.window().toplevel().wl_surface()))
         .collect();
     assert_eq!(sizes, [Size::from((100., 100.)), Size::from((100., 100.))]);
-    // Two square windows fill one centered row, with 16 logical pixels between them.
+    // Two square windows fill one centered row with a 16 px gap and 30 px for titles below them.
     let rects: [Rectangle<f64, smithay::utils::Logical>; 2] = [
-        Rectangle::new((16., 52.).into(), Size::from((616., 616.))),
-        Rectangle::new((648., 52.).into(), Size::from((616., 616.))),
+        Rectangle::new((16., 37.).into(), Size::from((616., 616.))),
+        Rectangle::new((648., 37.).into(), Size::from((616., 616.))),
     ];
     let expected: Vec<_> = ids.into_iter().zip(rects).collect();
     let state = f.niri_state();
