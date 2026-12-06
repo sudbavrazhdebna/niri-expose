@@ -60,16 +60,10 @@ Switch workspaces with three-finger vertical swipes.
 
 Move the view horizontally with three-finger horizontal swipes.
 
-#### Open and Close the Overview
-
-<sup>Since: 25.05</sup>
-
-Open and close the overview with a four-finger vertical swipe.
-
 #### Open and Close Exposé
 
-Swipe right with four fingers to show Exposé on the active monitor, with windows from all its workspaces.
-Swipe left with four fingers to close Exposé.
+Swipe up with four fingers to gather windows from all monitors in Exposé on the active monitor.
+Swipe down with four fingers to close it.
 
 ### Touchscreen
 

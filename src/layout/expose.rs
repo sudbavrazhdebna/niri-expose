@@ -214,7 +214,7 @@ impl<W: LayoutElement> Layout<W> {
 
     pub fn toggle_expose_all_outputs(&mut self) {
         if self.is_all_outputs_expose_open() {
-            self.close_expose();
+            self.close_all_outputs_expose();
             return;
         }
         if self.interactive_move.is_some() {

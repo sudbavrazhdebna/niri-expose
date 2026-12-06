@@ -402,11 +402,11 @@ binds {
     XF86MonBrightnessDown allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "10%-"; }
 
     // Open/close the Overview: a zoomed-out view of workspaces and windows.
-    // You can also move the mouse into the top-left hot corner,
-    // or do a four-finger swipe up on a touchpad.
+    // You can also move the mouse into the top-left hot corner.
     Mod+O repeat=false { toggle-overview; }
 
     // Show all windows in Exposé, then click a window or select it with Tab and Enter.
+    // Swipe up with four fingers to show windows from all monitors in Exposé.
     Mod+E repeat=false { toggle-expose; }
 
     Mod+Q repeat=false { close-window; }
