@@ -99,21 +99,27 @@ impl IconTheme {
     }
 
     fn app_icon(&self, app_id: &str, size: i32) -> Option<ImageSurface> {
+        let stripped = app_id.strip_suffix(".desktop");
+        let id = stripped.unwrap_or(app_id);
         let app = if app_id.is_empty() {
             None
         } else {
-            let id = app_id.strip_suffix(".desktop").unwrap_or(app_id);
-            gio::DesktopAppInfo::new(&format!("{id}.desktop"))
-                .or_else(|| gio::DesktopAppInfo::new(&format!("{}.desktop", id.to_lowercase())))
-                .or_else(|| {
-                    gio::AppInfo::all()
-                        .into_iter()
-                        .filter_map(|app| app.downcast::<gio::DesktopAppInfo>().ok())
-                        .find(|app| {
-                            app.startup_wm_class()
-                                .is_some_and(|class| class.eq_ignore_ascii_case(id))
+            // A Wayland app ID can itself end in .desktop, as Telegram's does.
+            let lowercase = app_id.to_lowercase();
+            let lowercase_id = lowercase.strip_suffix(".desktop").unwrap_or(&lowercase);
+            let app = [app_id, id, lowercase.as_str(), lowercase_id]
+                .into_iter()
+                .find_map(|id| gio::DesktopAppInfo::new(&format!("{id}.desktop")));
+            app.or_else(|| {
+                gio::AppInfo::all()
+                    .into_iter()
+                    .filter_map(|app| app.downcast::<gio::DesktopAppInfo>().ok())
+                    .find(|app| {
+                        app.startup_wm_class().is_some_and(|class| {
+                            class.eq_ignore_ascii_case(app_id) || class.eq_ignore_ascii_case(id)
                         })
-                })
+                    })
+            })
         };
 
         if let Some(icon) = app.and_then(|app| app.icon()) {
@@ -131,7 +137,8 @@ impl IconTheme {
             }
         }
 
-        self.find(app_id.strip_suffix(".desktop").unwrap_or(app_id), size)
+        self.find(app_id, size)
+            .or_else(|| stripped.and_then(|id| self.find(id, size)))
             .or_else(|| self.find("application-x-executable", size))
             .or_else(|| generic_icon(size))
     }
