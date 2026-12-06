@@ -152,6 +152,46 @@ impl MergeWith<OverviewPart> for Overview {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Expose {
+    pub show_titles: bool,
+    pub show_icons: bool,
+}
+
+impl Default for Expose {
+    fn default() -> Self {
+        Self {
+            show_titles: true,
+            show_icons: true,
+        }
+    }
+}
+
+impl Expose {
+    pub fn captions_enabled(self) -> bool {
+        self.show_titles || self.show_icons
+    }
+}
+
+#[derive(knuffel::Decode, Debug, Default)]
+pub struct ExposePart {
+    #[knuffel(child, unwrap(argument))]
+    show_titles: Option<bool>,
+    #[knuffel(child, unwrap(argument))]
+    show_icons: Option<bool>,
+}
+
+impl MergeWith<ExposePart> for Expose {
+    fn merge_with(&mut self, part: &ExposePart) {
+        if let Some(show_titles) = part.show_titles {
+            self.show_titles = show_titles;
+        }
+        if let Some(show_icons) = part.show_icons {
+            self.show_icons = show_icons;
+        }
+    }
+}
+
 #[derive(knuffel::Decode, Debug, Default, Clone, PartialEq, Eq)]
 pub struct Environment(#[knuffel(children)] pub Vec<EnvironmentVariable>);
 

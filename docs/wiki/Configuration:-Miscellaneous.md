@@ -37,6 +37,11 @@ overview {
     }
 }
 
+expose {
+    show-icons true
+    show-titles true
+}
+
 xwayland-satellite {
     // off
     path "xwayland-satellite"
@@ -247,6 +252,19 @@ overview {
     }
 }
 ```
+
+### `expose`
+
+Both Exposé modes show a window title and its application icon below each preview by default. Change either setting independently. With both settings set to `false`, the grid uses the available space for the previews.
+
+```kdl
+expose {
+    show-icons true
+    show-titles false
+}
+```
+
+Icons come from desktop entries and the system icon theme. Exposé uses a generic application icon when it cannot find the app's icon. SVG icons use librsvg when installed.
 
 ### `xwayland-satellite`
 

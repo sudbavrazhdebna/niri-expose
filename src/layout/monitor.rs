@@ -10,7 +10,7 @@ use smithay::backend::renderer::element::utils::{
 use smithay::output::Output;
 use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
 
-use super::expose::{title_alpha, ExposeWindow};
+use super::expose::{caption_alpha, ExposeWindow};
 use super::insert_hint_element::{InsertHintElement, InsertHintRenderElement};
 use super::scrolling::{Column, ColumnWidth};
 use super::tile::{Tile, TileRenderElement};
@@ -202,7 +202,7 @@ niri_render_elements! {
         Workspace = CropRenderElement<WorkspaceRenderElement<R>>,
         Expose = TileRenderElement<R>,
         ExposeAtSourceScale = ScaleOverrideRenderElement<TileRenderElement<R>>,
-        ExposeTitle = PrimaryGpuTextureRenderElement,
+        ExposeCaption = PrimaryGpuTextureRenderElement,
         InsertHint = CropRenderElement<InsertHintRenderElement>,
         UncroppedInsertHint = InsertHintRenderElement,
         Shadow = ShadowRenderElement,
@@ -1073,7 +1073,10 @@ impl<W: LayoutElement> Monitor<W> {
 
     pub(super) fn open_expose(&mut self) {
         let zoom = self.overview_zoom();
-        let selected_id = self.active_window().map(|win| win.id().clone());
+        let selected_id = self
+            .selected_expose_window()
+            .cloned()
+            .or_else(|| self.active_window().map(|win| win.id().clone()));
         let mut windows: Vec<_> = self
             .workspaces_with_render_geo_cull(false)
             .flat_map(|(ws, geo)| {
@@ -1086,7 +1089,7 @@ impl<W: LayoutElement> Monitor<W> {
                             target: Rectangle::default(),
                             size: tile.tile_size(),
                             origin_size: tile.tile_size().upscale(zoom),
-                            title: Default::default(),
+                            caption: Default::default(),
                         },
                     )
                 })
@@ -1094,7 +1097,12 @@ impl<W: LayoutElement> Monitor<W> {
             .collect();
         windows.sort_by_key(|(order, _)| *order);
         let sizes: Vec<_> = windows.iter().map(|(_, window)| window.size).collect();
-        let targets = super::expose::arrange(&sizes, self.working_area, 16.);
+        let targets = super::expose::arrange(
+            &sizes,
+            self.working_area,
+            16.,
+            self.options.expose.captions_enabled(),
+        );
         if let Some(expose) = &self.expose {
             let progress = expose.animation.clamped_value();
             for (_, window) in &mut windows {
@@ -1935,7 +1943,8 @@ impl<W: LayoutElement> Monitor<W> {
         let scale = self.scale.fractional_scale();
         if let Some(expose) = &self.expose {
             let progress = expose.animation.clamped_value();
-            let title_alpha = title_alpha(expose.open, progress, expose.area);
+            let settings = self.options.expose;
+            let caption_alpha = caption_alpha(expose.open, progress, expose.area, settings);
             for (idx, window) in expose.windows.iter().enumerate().rev() {
                 let Some(tile) = self
                     .workspaces
@@ -1946,10 +1955,15 @@ impl<W: LayoutElement> Monitor<W> {
                     continue;
                 };
                 let geo = window.geometry(progress);
-                if let Some(title) =
-                    window.render_title(ctx.r(), tile.window(), geo, scale, title_alpha)
-                {
-                    push(title);
+                if let Some(caption) = window.render_caption(
+                    ctx.r(),
+                    tile.window(),
+                    geo,
+                    scale,
+                    caption_alpha,
+                    settings,
+                ) {
+                    push(caption);
                 }
                 let zoom_x = geo.size.w / tile.tile_size().w.max(1.);
                 let zoom_y = geo.size.h / tile.tile_size().h.max(1.);

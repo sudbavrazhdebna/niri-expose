@@ -40,6 +40,7 @@ fn egl_expose_titles_follow_window_metadata_and_capture_rules() {
         config.layout.border.off = true;
         config.layout.focus_ring.off = true;
         config.animations.expose_open_close.0.off = true;
+        config.expose.show_icons = false;
         config.window_rules.push(WindowRule {
             block_out_from: Some(BlockOutFrom::ScreenCapture),
             ..Default::default()

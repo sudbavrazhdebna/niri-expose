@@ -87,6 +87,7 @@ fn targets(layout: &Layout<TestWindow>) -> Vec<(usize, Rectangle<f64, Logical>)>
         &sizes,
         Rectangle::from_size(output_size(layout.active_output().unwrap())),
         16.,
+        layout.options.expose.captions_enabled(),
     );
     tiles
         .into_iter()
@@ -162,6 +163,7 @@ fn all_targets(
         &sizes,
         layout.monitor_for_output(output).unwrap().working_area,
         16.,
+        layout.options.expose.captions_enabled(),
     );
     tiles
         .into_iter()

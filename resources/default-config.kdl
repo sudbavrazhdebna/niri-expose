@@ -305,6 +305,12 @@ animations {
     // slowdown 3.0
 }
 
+// Set either Exposé caption setting to false to hide that part.
+expose {
+    show-icons true
+    show-titles true
+}
+
 // Window rules let you adjust behavior for individual windows.
 // Find more information on the wiki:
 // https://niri-wm.github.io/niri/Configuration:-Window-Rules

@@ -83,6 +83,7 @@ pub struct Config {
     pub blur: Blur,
     pub gestures: Gestures,
     pub overview: Overview,
+    pub expose: Expose,
     pub environment: Environment,
     pub xwayland_satellite: XwaylandSatellite,
     pub window_rules: Vec<WindowRule>,
@@ -204,6 +205,7 @@ where
                 "blur" => m_merge!(blur),
                 "gestures" => m_merge!(gestures),
                 "overview" => m_merge!(overview),
+                "expose" => m_merge!(expose),
                 "xwayland-satellite" => m_merge!(xwayland_satellite),
                 "switch-events" => m_merge!(switch_events),
                 "debug" => m_merge!(debug),
@@ -632,6 +634,19 @@ mod tests {
     #[test]
     fn can_create_default_config() {
         let _ = Config::load_default();
+    }
+
+    #[test]
+    fn expose_captions_can_be_disabled_independently() {
+        assert_eq!(do_parse("").expose, Expose::default());
+        for show_titles in [false, true] {
+            for show_icons in [false, true] {
+                let config = do_parse(&format!(
+                    "expose {{ show-titles {show_titles}; show-icons {show_icons}; }}"
+                ));
+                assert_eq!(config.expose, Expose { show_titles, show_icons });
+            }
+        }
     }
 
     #[test]
@@ -1835,6 +1850,10 @@ mod tests {
                         a: 0.3137255,
                     },
                 },
+            },
+            expose: Expose {
+                show_titles: true,
+                show_icons: true,
             },
             environment: Environment(
                 [

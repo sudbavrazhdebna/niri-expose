@@ -137,9 +137,9 @@ pub trait LayoutElement {
     /// Unique ID of this element.
     fn id(&self) -> &Self::Id;
 
-    /// Reads the current window title, when available.
-    fn with_title<T>(&self, f: impl FnOnce(Option<&str>) -> T) -> T {
-        f(None)
+    /// Reads the current window title and application ID, when available.
+    fn with_title_and_app_id<T>(&self, f: impl FnOnce(Option<&str>, Option<&str>) -> T) -> T {
+        f(None, None)
     }
 
     /// Updates the config for the element.
@@ -408,6 +408,7 @@ pub struct Options {
     pub animations: niri_config::Animations,
     pub gestures: niri_config::Gestures,
     pub overview: niri_config::Overview,
+    pub expose: niri_config::Expose,
     pub blur: niri_config::Blur,
     // Debug flags.
     pub disable_resize_throttling: bool,
@@ -677,6 +678,7 @@ impl Options {
             animations: config.animations.clone(),
             gestures: config.gestures,
             overview: config.overview,
+            expose: config.expose,
             blur: config.blur,
             disable_resize_throttling: config.debug.disable_resize_throttling,
             disable_transactions: config.debug.disable_transactions,
@@ -3067,6 +3069,8 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     fn update_options(&mut self, options: Options) {
+        let captions_changed =
+            self.options.expose.captions_enabled() != options.expose.captions_enabled();
         let options = Rc::new(options);
 
         if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
@@ -3083,6 +3087,9 @@ impl<W: LayoutElement> Layout<W> {
             MonitorSet::Normal { monitors, .. } => {
                 for mon in monitors {
                     mon.update_config(options.clone());
+                    if captions_changed && mon.is_expose_open() {
+                        mon.open_expose();
+                    }
                 }
             }
             MonitorSet::NoOutputs { workspaces } => {
@@ -3093,6 +3100,12 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         self.options = options;
+
+        if captions_changed {
+            if let Some(expose) = self.all_outputs_expose.as_ref().filter(|expose| expose.open) {
+                self.open_all_outputs_expose(expose.output.clone());
+            }
+        }
     }
 
     pub fn toggle_width(&mut self, forwards: bool) {

@@ -16,12 +16,12 @@ use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::scale_override::ScaleOverrideRenderElement;
 use crate::render_helpers::texture::TextureRenderElement;
-use crate::render_helpers::window_title::TitleTexture;
+use crate::render_helpers::window_title::{Caption, TitleTexture};
 use crate::render_helpers::xray::XrayPos;
 use crate::render_helpers::RenderCtx;
 
-const TITLE_SPACE: f64 = 30.;
-const TITLE_GAP: f64 = 6.;
+const CAPTION_SPACE: f64 = 30.;
+const CAPTION_GAP: f64 = 6.;
 
 #[derive(Debug)]
 pub(super) struct ExposeWindow<I> {
@@ -30,7 +30,7 @@ pub(super) struct ExposeWindow<I> {
     pub(super) target: Rectangle<f64, Logical>,
     pub(super) size: Size<f64, Logical>,
     pub(super) origin_size: Size<f64, Logical>,
-    pub(super) title: RefCell<TitleTexture>,
+    pub(super) caption: RefCell<TitleTexture>,
 }
 
 impl<I> ExposeWindow<I> {
@@ -44,13 +44,14 @@ impl<I> ExposeWindow<I> {
         )
     }
 
-    pub(super) fn render_title<R: NiriRenderer>(
+    pub(super) fn render_caption<R: NiriRenderer>(
         &self,
         mut ctx: RenderCtx<R>,
         window: &impl LayoutElement,
         rect: Rectangle<f64, Logical>,
         scale: f64,
         alpha: f32,
+        settings: niri_config::Expose,
     ) -> Option<MonitorRenderElement<R>> {
         if alpha <= 0. || ctx.target.should_block_out(window.rules().block_out_from) {
             return None;
@@ -58,20 +59,31 @@ impl<I> ExposeWindow<I> {
 
         // Use the final width for ellipsizing so the texture stays cached during the transition.
         let width_limit = (self.target.size.w * scale).floor() as i32;
-        if self.target.size.w < TITLE_SPACE || rect.size.w < TITLE_SPACE {
+        if self.target.size.w < CAPTION_SPACE || rect.size.w < CAPTION_SPACE {
             return None;
         }
-        let texture = window.with_title(|title| {
-            let title = title.filter(|title| !title.trim().is_empty())?;
-            self.title
+        let texture = window.with_title_and_app_id(|title, app_id| {
+            let title = title
+                .filter(|_| settings.show_titles)
+                .unwrap_or_default()
+                .trim();
+            let app_id = settings.show_icons.then_some(app_id.unwrap_or_default());
+            if title.is_empty() && app_id.is_none() {
+                return None;
+            }
+            let caption = Caption {
+                width: width_limit,
+                app_id,
+            };
+            self.caption
                 .borrow_mut()
-                .get(ctx.as_gles().renderer, title, scale, Some(width_limit))
+                .get(ctx.as_gles().renderer, title, scale, Some(caption))
         })?;
         let mut size = texture.logical_size();
         size.w = size.w.min(rect.size.w);
-        size.h = size.h.min(TITLE_SPACE - TITLE_GAP);
+        size.h = size.h.min(CAPTION_SPACE - CAPTION_GAP);
         let location = rect.loc
-            + Point::from(((rect.size.w - size.w) / 2., rect.size.h + TITLE_GAP));
+            + Point::from(((rect.size.w - size.w) / 2., rect.size.h + CAPTION_GAP));
         let location = location.to_physical_precise_round(scale).to_logical(scale);
         let elem = TextureRenderElement::from_texture_buffer(
             texture,
@@ -81,7 +93,7 @@ impl<I> ExposeWindow<I> {
             None,
             Kind::Unspecified,
         );
-        let elem = MonitorInnerRenderElement::ExposeTitle(PrimaryGpuTextureRenderElement(elem));
+        let elem = MonitorInnerRenderElement::ExposeCaption(PrimaryGpuTextureRenderElement(elem));
         let elem = RescaleRenderElement::from_element(elem, Point::default(), 1.);
         Some(RelocateRenderElement::from_element(
             elem,
@@ -247,7 +259,7 @@ impl<W: LayoutElement> Layout<W> {
                                     origin_size: origin.size,
                                     target: native,
                                     size,
-                                    title: Default::default(),
+                                    caption: Default::default(),
                                 },
                             )
                         })
@@ -258,14 +270,14 @@ impl<W: LayoutElement> Layout<W> {
         windows.into_iter().map(|(_, window)| window).collect()
     }
 
-    fn open_all_outputs_expose(&mut self, output: Output) {
+    pub(super) fn open_all_outputs_expose(&mut self, output: Output) {
         let Some(mon) = self.monitor_for_output(&output) else {
             return;
         };
         let area = mon.working_area;
         let mut windows = self.all_outputs_expose_windows(&output);
         let sizes: Vec<_> = windows.iter().map(|window| window.size).collect();
-        let targets = arrange(&sizes, area, 16.);
+        let targets = arrange(&sizes, area, 16., self.options.expose.captions_enabled());
         if let Some(previous) = &self.all_outputs_expose {
             let offset = (previous.output.current_location() - output.current_location()).to_f64();
             let progress = previous.animation.clamped_value();
@@ -521,7 +533,8 @@ impl<W: LayoutElement> Layout<W> {
         {
             let scale = output.current_scale().fractional_scale();
             let progress = expose.animation.clamped_value();
-            let title_alpha = title_alpha(expose.open, progress, expose.area);
+            let settings = self.options.expose;
+            let caption_alpha = caption_alpha(expose.open, progress, expose.area, settings);
             for (idx, window) in expose.windows.iter().enumerate().rev() {
                 let Some(tile) = self
                     .workspaces()
@@ -531,10 +544,15 @@ impl<W: LayoutElement> Layout<W> {
                     continue;
                 };
                 let rect = window.geometry(progress);
-                if let Some(title) =
-                    window.render_title(ctx.r(), tile.window(), rect, scale, title_alpha)
-                {
-                    push(title);
+                if let Some(caption) = window.render_caption(
+                    ctx.r(),
+                    tile.window(),
+                    rect,
+                    scale,
+                    caption_alpha,
+                    settings,
+                ) {
+                    push(caption);
                 }
                 let zoom_x = rect.size.w / tile.tile_size().w.max(1.);
                 let zoom_y = rect.size.h / tile.tile_size().h.max(1.);
@@ -626,16 +644,21 @@ pub(super) fn neighbor(
     }
 }
 
-fn title_space(area: Rectangle<f64, Logical>) -> f64 {
-    if area.size.h >= TITLE_SPACE * 3. {
-        TITLE_SPACE
+fn caption_space(area: Rectangle<f64, Logical>, captions_enabled: bool) -> f64 {
+    if captions_enabled && area.size.h >= CAPTION_SPACE * 3. {
+        CAPTION_SPACE
     } else {
         0.
     }
 }
 
-pub(super) fn title_alpha(open: bool, progress: f64, area: Rectangle<f64, Logical>) -> f32 {
-    if open && title_space(area) > 0. {
+pub(super) fn caption_alpha(
+    open: bool,
+    progress: f64,
+    area: Rectangle<f64, Logical>,
+    settings: niri_config::Expose,
+) -> f32 {
+    if open && caption_space(area, settings.captions_enabled()) > 0. {
         ((progress - 0.75) * 4.).clamp(0., 1.) as f32
     } else {
         0.
@@ -649,6 +672,7 @@ pub(super) fn arrange(
     sizes: &[Size<f64, Logical>],
     area: Rectangle<f64, Logical>,
     gap: f64,
+    captions_enabled: bool,
 ) -> Vec<Rectangle<f64, Logical>> {
     if sizes.is_empty() {
         return Vec::new();
@@ -663,7 +687,7 @@ pub(super) fn arrange(
         (area.size.w - 2. * gap).max(1.),
         (area.size.h - 2. * gap).max(1.),
     ));
-    let title_space = title_space(area);
+    let caption_space = caption_space(area, captions_enabled);
     let pack = |scale: f64| {
         let mut rects = Vec::with_capacity(sizes.len());
         let (mut x, mut y, mut row_height) = (0., 0., 0_f64);
@@ -676,7 +700,7 @@ pub(super) fn arrange(
             }
             rects.push(Rectangle::new(Point::from((x, y)), size));
             x += size.w + gap;
-            row_height = row_height.max(size.h + title_space);
+            row_height = row_height.max(size.h + caption_space);
         }
         (rects, y + row_height)
     };
@@ -685,7 +709,7 @@ pub(super) fn arrange(
     let mut high = sizes.iter().fold(f64::INFINITY, |scale, size| {
         scale
             .min(available.w / size.w.max(1.))
-            .min((available.h - title_space) / size.h.max(1.))
+            .min((available.h - caption_space) / size.h.max(1.))
     });
     let mut low = 0.;
     for _ in 0..48 {
@@ -749,7 +773,7 @@ mod tests {
             let sizes: Vec<_> = (0..count)
                 .map(|i| Size::from((300. + (i % 5) as f64 * 200., 200. + (i % 3) as f64 * 300.)))
                 .collect();
-            let rects = arrange(&sizes, area, 16.);
+            let rects = arrange(&sizes, area, 16., true);
             for row in rects.chunk_by(|a, b| a.loc.y == b.loc.y) {
                 let first = row.first().unwrap();
                 let last = row.last().unwrap();
@@ -757,16 +781,16 @@ mod tests {
                 let right_margin = area.loc.x + area.size.w - last.loc.x - last.size.w;
                 assert!((left_margin - right_margin).abs() < 1e-9);
             }
-            let with_title_space = |mut rect: Rectangle<f64, Logical>| {
-                rect.size.h += title_space(area);
+            let with_caption_space = |mut rect: Rectangle<f64, Logical>| {
+                rect.size.h += caption_space(area, true);
                 rect
             };
             for (i, rect) in rects.iter().enumerate() {
-                let card = with_title_space(*rect);
+                let card = with_caption_space(*rect);
                 assert!(area.contains_rect(card));
                 assert!((rect.size.w / rect.size.h - sizes[i].w / sizes[i].h).abs() < 1e-9);
                 for other in &rects[..i] {
-                    assert!(!card.overlaps(with_title_space(*other)));
+                    assert!(!card.overlaps(with_caption_space(*other)));
                 }
                 if i > 0 {
                     assert!(rect.loc.y >= rects[i - 1].loc.y);
@@ -778,7 +802,17 @@ mod tests {
         }
 
         let short_area = Rectangle::from_size(Size::from((320., 60.)));
-        let rects = arrange(&[Size::from((100., 100.))], short_area, 16.);
+        let rects = arrange(&[Size::from((100., 100.))], short_area, 16., true);
         assert!(rects[0].size.h > 0.);
+    }
+
+    #[test]
+    fn disabling_captions_gives_the_space_back_to_thumbnails() {
+        let area = Rectangle::from_size(Size::from((1280., 720.)));
+        let sizes = [Size::from((100., 100.))];
+        let with_captions = arrange(&sizes, area, 16., true);
+        let without_captions = arrange(&sizes, area, 16., false);
+        let extra_height = without_captions[0].size.h - with_captions[0].size.h;
+        assert!((extra_height - CAPTION_SPACE).abs() < 1e-9);
     }
 }

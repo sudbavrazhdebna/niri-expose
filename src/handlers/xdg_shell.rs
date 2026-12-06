@@ -951,21 +951,11 @@ impl XdgShellHandler for State {
     }
 
     fn app_id_changed(&mut self, toplevel: ToplevelSurface) {
-        self.update_window_rules(&toplevel);
+        self.update_window_metadata(&toplevel);
     }
 
     fn title_changed(&mut self, toplevel: ToplevelSurface) {
-        self.update_window_rules(&toplevel);
-
-        if self.niri.layout.is_expose_open() {
-            if let Some((_, Some(output))) = self
-                .niri
-                .layout
-                .find_window_and_output(toplevel.wl_surface())
-            {
-                self.niri.queue_redraw(&output.clone());
-            }
-        }
+        self.update_window_metadata(&toplevel);
     }
 
     fn parent_changed(&mut self, toplevel: ToplevelSurface) {
@@ -1422,6 +1412,20 @@ impl State {
                     }
                 }
                 PopupKind::InputMethod(_) => (),
+            }
+        }
+    }
+
+    fn update_window_metadata(&mut self, toplevel: &ToplevelSurface) {
+        self.update_window_rules(toplevel);
+
+        if self.niri.layout.is_expose_open() {
+            if let Some((_, Some(output))) = self
+                .niri
+                .layout
+                .find_window_and_output(toplevel.wl_surface())
+            {
+                self.niri.queue_redraw(&output.clone());
             }
         }
     }
