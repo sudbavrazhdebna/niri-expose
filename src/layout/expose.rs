@@ -11,7 +11,7 @@ use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
 
 use super::monitor::{MonitorInnerRenderElement, MonitorRenderElement};
 use super::{Layout, LayoutElement};
-use crate::animation::Animation;
+use crate::animation::{Animation, Clock, Curve};
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::scale_override::ScaleOverrideRenderElement;
@@ -23,6 +23,8 @@ use crate::render_helpers::RenderCtx;
 const CAPTION_SPACE: f64 = 30.;
 const CAPTION_GAP: f64 = 6.;
 pub(super) const WINDOW_GAP: f64 = 16.;
+const HOVER_SCALE: f64 = 0.02;
+const HOVER_DURATION_MS: u64 = 180;
 
 #[derive(Debug)]
 pub(super) struct ExposeWindow<I> {
@@ -32,6 +34,7 @@ pub(super) struct ExposeWindow<I> {
     pub(super) size: Size<f64, Logical>,
     pub(super) origin_size: Size<f64, Logical>,
     pub(super) caption: RefCell<TitleTexture>,
+    pub(super) hover_animation: Option<Animation>,
 }
 
 impl<I> ExposeWindow<I> {
@@ -51,9 +54,41 @@ impl<I> ExposeWindow<I> {
         hover_growth: f64,
     ) -> Rectangle<f64, Logical> {
         let rect = self.geometry(progress);
-        let scale = 1. + 0.04_f64.min(hover_growth / rect.size.w.max(rect.size.h).max(1.));
+        let hover = self
+            .hover_animation
+            .as_ref()
+            .map_or(0., Animation::clamped_value);
+        let scale = 1. + hover * HOVER_SCALE.min(hover_growth / rect.size.w.max(rect.size.h).max(1.));
         let size = rect.size.upscale(scale);
         Rectangle::new(rect.loc - (size - rect.size).to_point().downscale(2.), size)
+    }
+
+    pub(super) fn set_hovered(&mut self, clock: &Clock, hovered: bool) {
+        let to = if hovered { 1. } else { 0. };
+        let from = if let Some(animation) = &self.hover_animation {
+            if animation.to() == to {
+                return;
+            }
+            animation.clamped_value()
+        } else {
+            0.
+        };
+        self.hover_animation = (from != to).then(|| {
+            Animation::ease(
+                clock.clone(),
+                from,
+                to,
+                0.,
+                HOVER_DURATION_MS,
+                Curve::EaseOutQuad,
+            )
+        });
+    }
+
+    pub(super) fn hover_animating(&self) -> bool {
+        self.hover_animation
+            .as_ref()
+            .is_some_and(|animation| !animation.is_done())
     }
 
     pub(super) fn render_caption<R: NiriRenderer>(
@@ -272,6 +307,7 @@ impl<W: LayoutElement> Layout<W> {
                                     target: native,
                                     size,
                                     caption: Default::default(),
+                                    hover_animation: None,
                                 },
                             )
                         })
@@ -298,9 +334,10 @@ impl<W: LayoutElement> Layout<W> {
         if let Some(previous) = &self.all_outputs_expose {
             let offset = (previous.output.current_location() - output.current_location()).to_f64();
             let progress = previous.animation.clamped_value();
+            let gap = window_gap(previous.area, previous.windows.len(), WINDOW_GAP);
             for window in &mut windows {
                 if let Some(old) = previous.windows.iter().find(|old| old.id == window.id) {
-                    let rect = old.geometry(progress);
+                    let rect = old.render_geometry(progress, gap);
                     window.origin = offset + rect.loc;
                     window.origin_size = rect.size;
                 }
@@ -403,10 +440,12 @@ impl<W: LayoutElement> Layout<W> {
             return;
         };
         let progress = expose.animation.clamped_value();
+        let gap = window_gap(expose.area, expose.windows.len(), WINDOW_GAP);
         for window in &mut expose.windows {
-            let rect = window.geometry(progress);
+            let rect = window.render_geometry(progress, gap);
             window.origin = rect.loc;
             window.origin_size = rect.size;
+            window.hover_animation = None;
             if let Some((_, target)) = targets.iter().find(|(id, _)| *id == window.id) {
                 window.target = *target;
             }
@@ -532,8 +571,30 @@ impl<W: LayoutElement> Layout<W> {
         self.all_outputs_expose.as_ref().is_some_and(|expose| {
             output.is_none_or(|output| expose.output == *output)
                 && (!expose.animation.is_done()
+                    || expose.windows.iter().any(ExposeWindow::hover_animating)
                     || self.monitors().any(|mon| mon.are_animations_ongoing()))
         })
+    }
+
+    pub(crate) fn update_expose_hover(&mut self, hovered: Option<(&Output, &W::Id)>) {
+        let hovered_on = |output: &Output| {
+            hovered
+                .filter(|(under, _)| *under == output)
+                .map(|(_, id)| id)
+        };
+        if let Some(expose) = self
+            .all_outputs_expose
+            .as_mut()
+            .filter(|expose| expose.open && expose.animation.is_done())
+        {
+            let hovered = hovered_on(&expose.output);
+            for window in &mut expose.windows {
+                window.set_hovered(&self.clock, hovered == Some(&window.id));
+            }
+        }
+        for mon in self.monitors_mut() {
+            mon.update_expose_hover(hovered_on(&mon.output));
+        }
     }
 
     pub fn render_workspaces_for_output<R: NiriRenderer>(
@@ -541,7 +602,6 @@ impl<W: LayoutElement> Layout<W> {
         mut ctx: RenderCtx<R>,
         output: &Output,
         focus_ring: bool,
-        hovered: Option<&W::Id>,
         push: &mut dyn FnMut(MonitorRenderElement<R>),
     ) {
         if let Some(expose) = self
@@ -553,11 +613,7 @@ impl<W: LayoutElement> Layout<W> {
             let progress = expose.animation.clamped_value();
             let settings = self.options.expose;
             let caption_alpha = caption_alpha(expose.open, progress, expose.area, settings);
-            let hover_growth = if expose.open && expose.animation.is_done() {
-                window_gap(expose.area, expose.windows.len(), WINDOW_GAP)
-            } else {
-                0.
-            };
+            let gap = window_gap(expose.area, expose.windows.len(), WINDOW_GAP);
             for (idx, window) in expose.windows.iter().enumerate().rev() {
                 let Some(tile) = self
                     .workspaces()
@@ -566,12 +622,7 @@ impl<W: LayoutElement> Layout<W> {
                 else {
                     continue;
                 };
-                let growth = if hovered == Some(&window.id) {
-                    hover_growth
-                } else {
-                    0.
-                };
-                let rect = window.render_geometry(progress, growth);
+                let rect = window.render_geometry(progress, gap);
                 if let Some(caption) = window.render_caption(
                     ctx.r(),
                     tile.window(),
@@ -610,7 +661,7 @@ impl<W: LayoutElement> Layout<W> {
                 );
             }
         } else if let Some(mon) = self.monitor_for_output(output) {
-            mon.render_workspaces(ctx, focus_ring, hovered, push);
+            mon.render_workspaces(ctx, focus_ring, push);
         }
     }
 }

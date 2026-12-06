@@ -1062,7 +1062,8 @@ impl<W: LayoutElement> Monitor<W> {
     pub(super) fn expose_window_geometry(&self, id: &W::Id) -> Option<Rectangle<f64, Logical>> {
         let expose = self.expose.as_ref()?;
         let window = expose.windows.iter().find(|window| window.id == *id)?;
-        Some(window.geometry(expose.animation.clamped_value()))
+        let gap = window_gap(expose.area, expose.windows.len(), WINDOW_GAP);
+        Some(window.render_geometry(expose.animation.clamped_value(), gap))
     }
 
     pub(super) fn expose_window_target(&self, id: &W::Id) -> Option<Rectangle<f64, Logical>> {
@@ -1090,6 +1091,7 @@ impl<W: LayoutElement> Monitor<W> {
                             size: tile.tile_size(),
                             origin_size: tile.tile_size().upscale(zoom),
                             caption: Default::default(),
+                            hover_animation: None,
                         },
                     )
                 })
@@ -1105,13 +1107,14 @@ impl<W: LayoutElement> Monitor<W> {
         );
         if let Some(expose) = &self.expose {
             let progress = expose.animation.clamped_value();
+            let gap = window_gap(expose.area, expose.windows.len(), WINDOW_GAP);
             for (_, window) in &mut windows {
                 if let Some(previous) = expose
                     .windows
                     .iter()
                     .find(|previous| previous.id == window.id)
                 {
-                    let geo = previous.geometry(progress);
+                    let geo = previous.render_geometry(progress, gap);
                     window.origin = geo.loc;
                     window.origin_size = geo.size;
                 }
@@ -1152,10 +1155,12 @@ impl<W: LayoutElement> Monitor<W> {
         }
         expose.open = false;
         let progress = expose.animation.clamped_value();
+        let gap = window_gap(expose.area, expose.windows.len(), WINDOW_GAP);
         for window in &mut expose.windows {
-            let geo = window.geometry(progress);
+            let geo = window.render_geometry(progress, gap);
             window.origin = geo.loc;
             window.origin_size = geo.size;
+            window.hover_animation = None;
         }
         expose.animation = Animation::new(
             self.clock.clone(),
@@ -1165,6 +1170,19 @@ impl<W: LayoutElement> Monitor<W> {
             self.options.animations.expose_open_close.0,
         );
         self.retarget_expose();
+    }
+
+    pub(super) fn update_expose_hover(&mut self, hovered: Option<&W::Id>) {
+        let Some(expose) = self
+            .expose
+            .as_mut()
+            .filter(|expose| expose.open && expose.animation.is_done())
+        else {
+            return;
+        };
+        for window in &mut expose.windows {
+            window.set_hovered(&self.clock, hovered == Some(&window.id));
+        }
     }
 
     pub(super) fn selected_expose_window(&self) -> Option<&W::Id> {
@@ -1273,7 +1291,10 @@ impl<W: LayoutElement> Monitor<W> {
     pub(super) fn are_animations_ongoing(&self) -> bool {
         self.expose
             .as_ref()
-            .is_some_and(|expose| !expose.animation.is_done())
+            .is_some_and(|expose| {
+                !expose.animation.is_done()
+                    || expose.windows.iter().any(ExposeWindow::hover_animating)
+            })
             || self
                 .workspace_switch
                 .as_ref()
@@ -1936,7 +1957,6 @@ impl<W: LayoutElement> Monitor<W> {
         &self,
         mut ctx: RenderCtx<R>,
         focus_ring: bool,
-        hovered: Option<&W::Id>,
         push: &mut dyn FnMut(MonitorRenderElement<R>),
     ) {
         let _span = tracy_client::span!("Monitor::render_workspaces");
@@ -1946,11 +1966,7 @@ impl<W: LayoutElement> Monitor<W> {
             let progress = expose.animation.clamped_value();
             let settings = self.options.expose;
             let caption_alpha = caption_alpha(expose.open, progress, expose.area, settings);
-            let hover_growth = if expose.open && expose.animation.is_done() {
-                window_gap(expose.area, expose.windows.len(), WINDOW_GAP)
-            } else {
-                0.
-            };
+            let gap = window_gap(expose.area, expose.windows.len(), WINDOW_GAP);
             for (idx, window) in expose.windows.iter().enumerate().rev() {
                 let Some(tile) = self
                     .workspaces
@@ -1960,12 +1976,7 @@ impl<W: LayoutElement> Monitor<W> {
                 else {
                     continue;
                 };
-                let growth = if hovered == Some(&window.id) {
-                    hover_growth
-                } else {
-                    0.
-                };
-                let geo = window.render_geometry(progress, growth);
+                let geo = window.render_geometry(progress, gap);
                 if let Some(caption) = window.render_caption(
                     ctx.r(),
                     tile.window(),

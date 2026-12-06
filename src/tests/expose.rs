@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use niri_config::gestures::HotCorners;
 use niri_config::output::Output as OutputConfig;
 use niri_config::{Action, BlockOutFrom, Color, Config, WindowRule};
@@ -95,14 +97,23 @@ fn egl_expose_enlarges_the_thumbnail_under_the_pointer() {
         move_pointer(&mut f, (0., 0.).into());
         let base = render(&mut f);
         let center = base.loc + base.size.downscale(2).to_point();
+        let start = f.niri().clock.now_unadjusted();
         move_pointer(&mut f, center.to_f64().to_logical(1.));
+        assert_eq!(render(&mut f), base);
+        f.niri().clock.set_unadjusted(start + Duration::from_millis(90));
+        let midway = render(&mut f);
+        f.niri().clock.set_unadjusted(start + Duration::from_millis(200));
         let enlarged = render(&mut f);
-        assert!(enlarged.size.w > base.size.w);
-        assert!(enlarged.size.h > base.size.h);
+        assert!(base.size.w < midway.size.w && midway.size.w < enlarged.size.w);
+        assert!(base.size.h < midway.size.h && midway.size.h < enlarged.size.h);
+        assert!(f64::from(enlarged.size.w) <= f64::from(base.size.w) * 1.02 + 1.);
+        assert!(f64::from(enlarged.size.h) <= f64::from(base.size.h) * 1.02 + 1.);
         let enlarged_center = enlarged.loc + enlarged.size.downscale(2).to_point();
         assert!((center.x - enlarged_center.x).abs() <= 1);
         assert!((center.y - enlarged_center.y).abs() <= 1);
         move_pointer(&mut f, (0., 0.).into());
+        assert_eq!(render(&mut f), enlarged);
+        f.niri().clock.set_unadjusted(start + Duration::from_millis(400));
         assert_eq!(render(&mut f), base);
     }
 }
@@ -158,7 +169,6 @@ fn egl_expose_titles_follow_window_metadata_and_capture_rules() {
                         },
                         &output,
                         false,
-                        None,
                         &mut |elem| elements.push((elem.id().clone(), elem.geometry(scale.into()))),
                     );
                 })
@@ -401,7 +411,6 @@ fn egl_all_outputs_expose_preserves_geometry_across_output_scales() {
                 },
                 &host,
                 false,
-                None,
                 &mut |elem| {
                     if let Some((id, rect)) = expected.iter().find(|(id, _)| *id == *elem.id()) {
                         let actual = elem.geometry(1.0.into());
