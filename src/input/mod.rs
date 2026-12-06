@@ -71,6 +71,12 @@ use backend_ext::{NiriInputBackend as InputBackend, NiriInputDevice as _};
 
 pub const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(400);
 
+pub(crate) enum FourFingerSwipe {
+    Pending { dx: f64, dy: f64 },
+    Overview,
+    Expose { dx: f64 },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TabletData {
     pub aspect_ratio: f64,
@@ -4087,8 +4093,7 @@ impl State {
             // We handled this event.
             return;
         } else if event.fingers() == 4 {
-            self.niri.layout.overview_gesture_begin();
-            self.niri.queue_redraw_all();
+            self.niri.four_finger_swipe = Some(FourFingerSwipe::Pending { dx: 0., dy: 0. });
 
             // We handled this event.
             return;
@@ -4127,7 +4132,10 @@ impl State {
             delta_y = libinput_event.dy_unaccelerated();
         }
 
-        let uninverted_delta_y = delta_y;
+        let timestamp = Duration::from_micros(event.time().micros());
+        if self.update_four_finger_swipe(delta_x, delta_y, timestamp) {
+            return;
+        }
 
         let device = event.device();
         if let Some(device) = (&device as &dyn Any).downcast_ref::<input::Device>() {
@@ -4176,8 +4184,6 @@ impl State {
             }
         }
 
-        let timestamp = Duration::from_micros(event.time().micros());
-
         let mut handled = false;
         let res = self
             .niri
@@ -4197,17 +4203,6 @@ impl State {
         if let Some(output) = res {
             if let Some(output) = output {
                 self.niri.queue_redraw(&output);
-            }
-            handled = true;
-        }
-
-        let res = self
-            .niri
-            .layout
-            .overview_gesture_update(-uninverted_delta_y, timestamp);
-        if let Some(redraw) = res {
-            if redraw {
-                self.niri.queue_redraw_all();
             }
             handled = true;
         }
@@ -4233,6 +4228,10 @@ impl State {
     }
 
     fn on_gesture_swipe_end<I: InputBackend>(&mut self, event: I::GestureSwipeEndEvent) {
+        if self.end_four_finger_swipe(event.cancelled()) {
+            return;
+        }
+
         self.niri.gesture_swipe_3f_cumulative = None;
 
         let mut handled = false;
@@ -4245,12 +4244,6 @@ impl State {
         let res = self.niri.layout.view_offset_gesture_end(Some(true));
         if let Some(output) = res {
             self.niri.queue_redraw(&output);
-            handled = true;
-        }
-
-        let res = self.niri.layout.overview_gesture_end();
-        if res {
-            self.niri.queue_redraw_all();
             handled = true;
         }
 
@@ -4274,6 +4267,71 @@ impl State {
                 cancelled: event.cancelled(),
             },
         );
+    }
+
+    fn update_four_finger_swipe(&mut self, dx: f64, mut dy: f64, timestamp: Duration) -> bool {
+        let Some(swipe) = &mut self.niri.four_finger_swipe else {
+            return false;
+        };
+
+        match swipe {
+            FourFingerSwipe::Pending {
+                dx: total_x,
+                dy: total_y,
+            } => {
+                *total_x += dx;
+                *total_y += dy;
+                // Use the same threshold as three-finger swipes to choose the axis.
+                if *total_x * *total_x + *total_y * *total_y < 16. * 16. {
+                    return true;
+                }
+                if total_x.abs() > total_y.abs() {
+                    *swipe = FourFingerSwipe::Expose { dx: *total_x };
+                    return true;
+                }
+                dy = *total_y;
+                *swipe = FourFingerSwipe::Overview;
+                self.niri.layout.overview_gesture_begin();
+                self.niri.queue_redraw_all();
+            }
+            FourFingerSwipe::Overview => (),
+            FourFingerSwipe::Expose { dx: total_x } => {
+                *total_x += dx;
+                return true;
+            }
+        }
+
+        if self.niri.layout.overview_gesture_update(-dy, timestamp) == Some(true) {
+            self.niri.queue_redraw_all();
+        }
+        true
+    }
+
+    fn end_four_finger_swipe(&mut self, cancelled: bool) -> bool {
+        let Some(swipe) = self.niri.four_finger_swipe.take() else {
+            return false;
+        };
+
+        match swipe {
+            FourFingerSwipe::Overview => {
+                if self.niri.layout.overview_gesture_end() {
+                    self.niri.queue_redraw_all();
+                }
+            }
+            FourFingerSwipe::Expose { dx }
+                if !cancelled
+                    && !self.niri.screenshot_ui.is_open()
+                    && !self.niri.window_mru_ui.is_open() =>
+            {
+                if dx >= 50. {
+                    self.do_action(Action::OpenExpose, false);
+                } else if dx <= -50. {
+                    self.do_action(Action::CloseExpose, false);
+                }
+            }
+            _ => (),
+        }
+        true
     }
 
     fn on_gesture_pinch_begin<I: InputBackend>(&mut self, event: I::GesturePinchBeginEvent) {
@@ -5481,6 +5539,40 @@ mod tests {
     use super::*;
     use crate::animation::Clock;
     use crate::tests::Fixture;
+
+    #[test]
+    fn four_finger_swipe_opens_and_closes_expose_and_preserves_overview() {
+        let mut fixture = Fixture::new();
+        fixture.add_output(1, (1280, 720));
+        fixture.add_output(2, (1280, 720));
+        let output = fixture.niri_output(2);
+        fixture.niri().layout.focus_output(&output);
+
+        let swipe = |fixture: &mut Fixture, dx, dy, cancelled| {
+            let state = fixture.niri_state();
+            state.niri.four_finger_swipe = Some(FourFingerSwipe::Pending { dx: 0., dy: 0. });
+            assert!(state.update_four_finger_swipe(dx, dy, get_monotonic_time()));
+            assert!(state.end_four_finger_swipe(cancelled));
+        };
+
+        swipe(&mut fixture, 30., 0., false);
+        swipe(&mut fixture, 100., 0., true);
+        assert!(!fixture.niri().layout.is_expose_open());
+
+        swipe(&mut fixture, 100., 5., false);
+        assert!(fixture.niri().layout.is_expose_open_on_output(&output));
+        assert!(!fixture.niri().layout.is_all_outputs_expose_open());
+        assert!(!fixture.niri().layout.is_overview_open());
+
+        swipe(&mut fixture, -100., 0., true);
+        assert!(fixture.niri().layout.is_expose_open());
+        swipe(&mut fixture, -100., 0., false);
+        assert!(!fixture.niri().layout.is_expose_open());
+
+        swipe(&mut fixture, 5., -500., false);
+        assert!(fixture.niri().layout.is_overview_open());
+        assert!(!fixture.niri().layout.is_expose_open());
+    }
 
     #[test]
     fn expose_hot_corner_actions_use_the_pointer_output() {
