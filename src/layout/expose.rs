@@ -752,8 +752,9 @@ pub(super) fn caption_alpha(
 }
 
 /// Pack windows in opening order, preserving their aspect ratios. Find the largest
-/// common scale that fits and center each row horizontally. Try two pairs when
-/// the initial layout puts three windows in the first row and one in the second.
+/// common scale that fits and center each row horizontally. Cap a single window
+/// at its original size. Try two pairs when the initial layout puts three windows
+/// in the first row and one in the second.
 pub(super) fn arrange(
     sizes: &[Size<f64, Logical>],
     area: Rectangle<f64, Logical>,
@@ -792,7 +793,8 @@ pub(super) fn arrange(
     };
 
     // Bound the search by the largest scale at which every individual window fits.
-    let mut high = sizes.iter().fold(f64::INFINITY, |scale, size| {
+    let scale_limit = if sizes.len() == 1 { 1. } else { f64::INFINITY };
+    let mut high = sizes.iter().fold(scale_limit, |scale, size| {
         scale
             .min(available.w / size.w.max(1.))
             .min((available.h - caption_space) / size.h.max(1.))
@@ -930,9 +932,20 @@ mod tests {
     }
 
     #[test]
+    fn a_single_window_is_not_enlarged() {
+        let area = Rectangle::from_size(Size::from((1280., 720.)));
+        let size = Size::from((360., 240.));
+        for captions_enabled in [false, true] {
+            let rect = arrange(&[size], area, WINDOW_GAP, captions_enabled)[0];
+            assert!((rect.size.w - size.w).abs() < 1e-9);
+            assert!((rect.size.h - size.h).abs() < 1e-9);
+        }
+    }
+
+    #[test]
     fn disabling_captions_gives_the_space_back_to_thumbnails() {
         let area = Rectangle::from_size(Size::from((1280., 720.)));
-        let sizes = [Size::from((100., 100.))];
+        let sizes = [Size::from((800., 800.))];
         let with_captions = arrange(&sizes, area, 16., true);
         let without_captions = arrange(&sizes, area, 16., false);
         let extra_height = without_captions[0].size.h - with_captions[0].size.h;
