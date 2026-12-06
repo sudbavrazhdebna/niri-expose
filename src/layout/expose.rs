@@ -752,8 +752,8 @@ pub(super) fn caption_alpha(
 }
 
 /// Pack windows in opening order, preserving their aspect ratios. Find the largest
-/// common scale that fits, wrapping to the next row when necessary and centering
-/// each row horizontally.
+/// common scale that fits and center each row horizontally. Try two pairs when
+/// the initial layout puts three windows in the first row and one in the second.
 pub(super) fn arrange(
     sizes: &[Size<f64, Logical>],
     area: Rectangle<f64, Logical>,
@@ -770,12 +770,16 @@ pub(super) fn arrange(
         (area.size.h - 2. * gap).max(1.),
     ));
     let caption_space = caption_space(area, captions_enabled);
-    let pack = |scale: f64| {
+    let pack = |scale: f64, split_at: Option<usize>| {
         let mut rects = Vec::with_capacity(sizes.len());
         let (mut x, mut y, mut row_height) = (0., 0., 0_f64);
-        for size in sizes {
+        for (index, size) in sizes.iter().enumerate() {
             let size = Size::from((size.w.max(1.) * scale, size.h.max(1.) * scale));
-            if x > 0. && x + size.w > available.w {
+            let new_row = match split_at {
+                Some(split) => index == split,
+                None => x > 0. && x + size.w > available.w,
+            };
+            if new_row {
                 x = 0.;
                 y += row_height + gap;
                 row_height = 0.;
@@ -796,13 +800,31 @@ pub(super) fn arrange(
     let mut low = 0.;
     for _ in 0..48 {
         let mid = (low + high) / 2.;
-        if pack(mid).1 <= available.h {
+        if pack(mid, None).1 <= available.h {
             low = mid;
         } else {
             high = mid;
         }
     }
-    let (mut rects, height) = pack(low);
+    let (mut rects, mut height) = pack(low, None);
+    if matches!(rects.as_slice(), [first, _, third, fourth]
+        if first.loc.y == third.loc.y && third.loc.y < fourth.loc.y)
+    {
+        let mut widest_row = 0_f64;
+        let mut total_height = 0.;
+        for row in sizes.chunks_exact(2) {
+            widest_row = widest_row.max(row[0].w.max(1.) + row[1].w.max(1.));
+            total_height += row[0].h.max(row[1].h).max(1.);
+        }
+        let paired_scale = ((available.w - gap) / widest_row)
+            .min((available.h - gap - 2. * caption_space) / total_height);
+
+        // A more even split is worth up to a 5% reduction in thumbnail scale.
+        if paired_scale > 0. && paired_scale >= low * 0.95 {
+            (rects, height) = pack(paired_scale, Some(2));
+        }
+    }
+
     for row in rects.chunk_by_mut(|a, b| a.loc.y == b.loc.y) {
         let last = row.last().unwrap();
         let width = last.loc.x + last.size.w;
@@ -851,7 +873,7 @@ mod tests {
     #[test]
     fn windows_fit_without_overlap_and_keep_their_shape() {
         let area = Rectangle::from_size(Size::from((1920., 1080.)));
-        for count in [1, 2, 5, 20, 100] {
+        for count in [1, 2, 4, 5, 20, 100] {
             let sizes: Vec<_> = (0..count)
                 .map(|i| Size::from((300. + (i % 5) as f64 * 200., 200. + (i % 3) as f64 * 300.)))
                 .collect();
@@ -886,6 +908,25 @@ mod tests {
         let short_area = Rectangle::from_size(Size::from((320., 60.)));
         let rects = arrange(&[Size::from((100., 100.))], short_area, 16., true);
         assert!(rects[0].size.h > 0.);
+    }
+
+    #[test]
+    fn four_windows_use_two_pairs_when_the_scale_is_close() {
+        let area = Rectangle::from_size(Size::from((1280., 720.)));
+        for (last_width, expected_rows) in [(1000., [2, 2]), (1680., [2, 2]), (1850., [3, 1])] {
+            let sizes = [
+                Size::from((700., 500.)),
+                Size::from((700., 500.)),
+                Size::from((400., 350.)),
+                Size::from((last_width, 500.)),
+            ];
+            let rects = arrange(&sizes, area, WINDOW_GAP, true);
+            let row_lengths: Vec<_> = rects
+                .chunk_by(|a, b| a.loc.y == b.loc.y)
+                .map(|row| row.len())
+                .collect();
+            assert_eq!(row_lengths, expected_rows);
+        }
     }
 
     #[test]
