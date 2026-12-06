@@ -30,8 +30,10 @@ use wayland_client::protocol::wl_buffer::{self, WlBuffer};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_display::WlDisplay;
+use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_output::{self, WlOutput};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
+use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_surface::{self, WlSurface};
 use wayland_client::{Connection, Dispatch, Proxy as _, QueueHandle};
 
@@ -51,6 +53,8 @@ pub struct State {
 
     pub globals: Vec<Global>,
     pub outputs: HashMap<WlOutput, String>,
+    pub seat: Option<WlSeat>,
+    pub depressed_modifiers: u32,
 
     pub compositor: Option<WlCompositor>,
     pub xdg_wm_base: Option<XdgWmBase>,
@@ -179,6 +183,8 @@ impl Client {
             qh: qh.clone(),
             globals: Vec::new(),
             outputs: HashMap::new(),
+            seat: None,
+            depressed_modifiers: 0,
             compositor: None,
             xdg_wm_base: None,
             layer_shell: None,
@@ -525,6 +531,9 @@ impl Dispatch<WlRegistry, ()> for State {
                 } else if interface == WpViewporter::interface().name {
                     let version = min(version, WpViewporter::interface().version);
                     state.viewporter = Some(registry.bind(name, version, qh, ()));
+                } else if interface == WlSeat::interface().name {
+                    let version = min(version, WlSeat::interface().version);
+                    state.seat = Some(registry.bind(name, version, qh, ()));
                 } else if interface == WlOutput::interface().name {
                     let version = min(version, WlOutput::interface().version);
                     let output = registry.bind(name, version, qh, ());
@@ -540,6 +549,23 @@ impl Dispatch<WlRegistry, ()> for State {
             }
             wl_registry::Event::GlobalRemove { .. } => (),
             _ => unreachable!(),
+        }
+    }
+}
+
+wayland_client::delegate_noop!(State: ignore WlSeat);
+
+impl Dispatch<WlKeyboard, ()> for State {
+    fn event(
+        state: &mut Self,
+        _keyboard: &WlKeyboard,
+        event: wl_keyboard::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let wl_keyboard::Event::Modifiers { mods_depressed, .. } = event {
+            state.depressed_modifiers = mods_depressed;
         }
     }
 }

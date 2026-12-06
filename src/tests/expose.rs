@@ -3,7 +3,7 @@ use std::time::Duration;
 use niri_config::gestures::HotCorners;
 use niri_config::output::Output as OutputConfig;
 use niri_config::{Action, BlockOutFrom, Color, Config, WindowRule};
-use smithay::backend::input::{InputTime, Keycode};
+use smithay::backend::input::{InputTime, KeyState, Keycode};
 use smithay::backend::renderer::element::{Element as _, Id};
 use smithay::backend::renderer::Color32F;
 use smithay::input::pointer::MotionEvent;
@@ -322,6 +322,18 @@ fn top_layer_launcher_receives_focus_and_pointer_input_in_expose() {
     f.double_roundtrip(id);
     assert!(f.niri().keyboard_focus.is_expose());
 
+    let client = f.client(id);
+    let _keyboard = client
+        .state
+        .seat
+        .as_ref()
+        .unwrap()
+        .get_keyboard(&client.qh, ());
+    // Hold Super while the launcher maps, as when opening it via a shortcut.
+    let super_key = Keycode::from(125u32 + 8);
+    f.niri_state()
+        .on_keyboard(super_key, KeyState::Pressed, InputTime::now(), &mut false);
+
     let layer = f.client(id).create_layer(None, Layer::Top, "launcher");
     let surface = layer.surface.clone();
     layer.set_configure_props(LayerConfigureProps {
@@ -342,6 +354,16 @@ fn top_layer_launcher_receives_focus_and_pointer_input_in_expose() {
         f.niri().keyboard_focus,
         KeyboardFocus::LayerShell { .. }
     ));
+    assert_ne!(f.client(id).state.depressed_modifiers, 0);
+    f.niri_state().on_keyboard(
+        super_key,
+        KeyState::Released,
+        InputTime::now(),
+        &mut false,
+    );
+    f.double_roundtrip(id);
+    assert_eq!(f.client(id).state.depressed_modifiers, 0);
+
     let under = f.niri().contents_under(Point::from((50., 50.)));
     assert!(under.layer.is_some());
     assert!(under.window.is_none());

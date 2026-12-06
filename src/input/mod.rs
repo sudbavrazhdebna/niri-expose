@@ -12,7 +12,7 @@ use niri_ipc::LayoutSwitchTarget;
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, DeviceCapability, Event,
     GestureBeginEvent, GestureEndEvent, GesturePinchUpdateEvent as _, GestureSwipeUpdateEvent as _,
-    InputEvent, KeyState, KeyboardKeyEvent, Keycode, MouseButton, PointerAxisEvent,
+    InputEvent, InputTime, KeyState, KeyboardKeyEvent, Keycode, MouseButton, PointerAxisEvent,
     PointerButtonEvent, PointerMotionEvent, ProximityState, Switch, SwitchState, SwitchToggleEvent,
     TabletToolButtonEvent, TabletToolEvent, TabletToolProximityEvent, TabletToolTipEvent,
     TabletToolTipState, TouchEvent,
@@ -172,7 +172,12 @@ impl State {
         match event {
             DeviceAdded { device } => self.on_device_added(device),
             DeviceRemoved { device } => self.on_device_removed(device),
-            Keyboard { event } => self.on_keyboard::<I>(event, &mut consumed_by_a11y),
+            Keyboard { event } => self.on_keyboard(
+                event.key_code(),
+                event.state(),
+                Event::time(&event),
+                &mut consumed_by_a11y,
+            ),
             PointerMotion { event } => self.on_pointer_motion::<I>(event),
             PointerMotionAbsolute { event } => self.on_pointer_motion_absolute::<I>(event),
             PointerButton { event } => self.on_pointer_button::<I>(event),
@@ -409,16 +414,17 @@ impl State {
             .is_some_and(KeyboardShortcutsInhibitor::is_active)
     }
 
-    fn on_keyboard<I: InputBackend>(
+    pub(crate) fn on_keyboard(
         &mut self,
-        event: I::KeyboardKeyEvent,
+        key_code: Keycode,
+        key_state: KeyState,
+        time: InputTime,
         consumed_by_a11y: &mut bool,
     ) {
         let mod_key = self.backend.mod_key(&self.niri.config.borrow());
 
         let serial = SERIAL_COUNTER.next_serial();
-        let time = Event::time(&event);
-        let pressed = event.state() == KeyState::Pressed;
+        let pressed = key_state == KeyState::Pressed;
 
         // Stop bind key repeat on any release. This won't work 100% correctly in cases like:
         // 1. Press Mod
@@ -446,11 +452,8 @@ impl State {
         // other changes.
         #[cfg(feature = "dbus")]
         let block = {
-            let block = self.a11y_process_key(
-                Duration::from_micros(time.micros()),
-                event.key_code(),
-                event.state(),
-            );
+            let block =
+                self.a11y_process_key(Duration::from_micros(time.micros()), key_code, key_state);
             if block != KbMonBlock::Pass {
                 *consumed_by_a11y = true;
             }
@@ -466,12 +469,11 @@ impl State {
 
         let Some(Some(bind)) = self.niri.seat.get_keyboard().unwrap().input(
             self,
-            event.key_code(),
-            event.state(),
+            key_code,
+            key_state,
             serial,
             time,
             |this, mods, keysym| {
-                let key_code = event.key_code();
                 let modified = keysym.modified_sym();
                 let raw = keysym.raw_latin_sym_or_raw_current_sym();
                 let modifiers = modifiers_from_state(*mods);
@@ -577,7 +579,6 @@ impl State {
                 if matches!(res, FilterResult::Forward) {
                     if this.niri.keyboard_focus.is_expose() {
                         if pressed {
-                            // Configured bindings take precedence, just like in overview.
                             if let Some(action) =
                                 raw.and_then(|raw| hardcoded_expose_action(raw, modifiers))
                             {
@@ -595,10 +596,13 @@ impl State {
                                         true
                                     });
                                 }
+                                this.niri.suppressed_keys.insert(key_code);
+                                return FilterResult::Intercept(None);
                             }
-                            this.niri.suppressed_keys.insert(key_code);
                         }
-                        return FilterResult::Intercept(None);
+                        // A launcher can take focus with a modifier held. Forward unhandled keys
+                        // so the client receives the modifier release.
+                        return FilterResult::Forward;
                     }
                     // If we didn't find any bind, try other hardcoded keys.
                     if this.niri.keyboard_focus.is_overview() && pressed {
