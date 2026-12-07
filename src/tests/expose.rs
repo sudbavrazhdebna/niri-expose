@@ -414,10 +414,10 @@ fn egl_all_outputs_expose_preserves_geometry_across_output_scales() {
         .map(|tile| Id::from_wayland_resource(tile.window().toplevel().wl_surface()))
         .collect();
     assert_eq!(sizes, [Size::from((100., 100.)), Size::from((100., 100.))]);
-    // Two square windows fill one centered row with a 16 px gap and 30 px for titles below them.
+    // The windows keep their original logical sizes in a centered row with a 16 px gap.
     let rects: [Rectangle<f64, smithay::utils::Logical>; 2] = [
-        Rectangle::new((16., 37.).into(), Size::from((616., 616.))),
-        Rectangle::new((648., 37.).into(), Size::from((616., 616.))),
+        Rectangle::new((532., 295.).into(), Size::from((100., 100.))),
+        Rectangle::new((648., 295.).into(), Size::from((100., 100.))),
     ];
     let expected: Vec<_> = ids.into_iter().zip(rects).collect();
     let state = f.niri_state();

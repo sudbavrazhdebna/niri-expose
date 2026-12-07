@@ -23,6 +23,7 @@ use crate::render_helpers::RenderCtx;
 const CAPTION_SPACE: f64 = 30.;
 const CAPTION_GAP: f64 = 6.;
 pub(super) const WINDOW_GAP: f64 = 16.;
+const MAX_THUMBNAIL_SCALE: f64 = 1.;
 const HOVER_SCALE: f64 = 0.02;
 const HOVER_DURATION_MS: u64 = 180;
 
@@ -752,9 +753,9 @@ pub(super) fn caption_alpha(
 }
 
 /// Pack windows in opening order, preserving their aspect ratios. Find the largest
-/// common scale that fits and center each row horizontally. Cap a single window
-/// at its original size. Try two pairs when the initial layout puts three windows
-/// in the first row and one in the second.
+/// common scale up to the original window sizes and center each row horizontally.
+/// Try two pairs when the initial layout puts three windows in the first row and
+/// one in the second.
 pub(super) fn arrange(
     sizes: &[Size<f64, Logical>],
     area: Rectangle<f64, Logical>,
@@ -793,8 +794,7 @@ pub(super) fn arrange(
     };
 
     // Bound the search by the largest scale at which every individual window fits.
-    let scale_limit = if sizes.len() == 1 { 1. } else { f64::INFINITY };
-    let mut high = sizes.iter().fold(scale_limit, |scale, size| {
+    let mut high = sizes.iter().fold(MAX_THUMBNAIL_SCALE, |scale, size| {
         scale
             .min(available.w / size.w.max(1.))
             .min((available.h - caption_space) / size.h.max(1.))
@@ -819,7 +819,8 @@ pub(super) fn arrange(
             total_height += row[0].h.max(row[1].h).max(1.);
         }
         let paired_scale = ((available.w - gap) / widest_row)
-            .min((available.h - gap - 2. * caption_space) / total_height);
+            .min((available.h - gap - 2. * caption_space) / total_height)
+            .min(MAX_THUMBNAIL_SCALE);
 
         // A more even split is worth up to a 5% reduction in thumbnail scale.
         if paired_scale > 0. && paired_scale >= low * 0.95 {
@@ -932,13 +933,22 @@ mod tests {
     }
 
     #[test]
-    fn a_single_window_is_not_enlarged() {
+    fn thumbnails_are_not_enlarged() {
         let area = Rectangle::from_size(Size::from((1280., 720.)));
-        let size = Size::from((360., 240.));
-        for captions_enabled in [false, true] {
-            let rect = arrange(&[size], area, WINDOW_GAP, captions_enabled)[0];
-            assert!((rect.size.w - size.w).abs() < 1e-9);
-            assert!((rect.size.h - size.h).abs() < 1e-9);
+        let sizes = [
+            Size::from((360., 180.)),
+            Size::from((350., 180.)),
+            Size::from((240., 160.)),
+            Size::from((600., 180.)),
+        ];
+        for count in 1..=sizes.len() {
+            for captions_enabled in [false, true] {
+                let rects = arrange(&sizes[..count], area, WINDOW_GAP, captions_enabled);
+                for (rect, size) in rects.iter().zip(&sizes[..count]) {
+                    assert!((rect.size.w - size.w).abs() < 1e-9);
+                    assert!((rect.size.h - size.h).abs() < 1e-9);
+                }
+            }
         }
     }
 
