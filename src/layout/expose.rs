@@ -24,7 +24,6 @@ const CAPTION_SPACE: f64 = 30.;
 const CAPTION_GAP: f64 = 6.;
 pub(super) const WINDOW_GAP: f64 = 16.;
 const MAX_THUMBNAIL_SCALE: f64 = 1.;
-const SINGLETON_ROW_PENALTY: f64 = 0.125;
 const HOVER_SCALE: f64 = 0.02;
 const HOVER_DURATION_MS: u64 = 180;
 
@@ -676,52 +675,42 @@ pub enum ExposeDirection {
     Down,
 }
 
-/// Navigate by the final thumbnail positions, including layouts with a side group.
+/// Navigate between rows of thumbnail centers, using the final positions.
 pub(super) fn neighbor(
     rects: &[Rectangle<f64, Logical>],
     selected: usize,
     direction: ExposeDirection,
 ) -> Option<usize> {
-    let horizontal = matches!(direction, ExposeDirection::Left | ExposeDirection::Right);
-    let backwards = matches!(direction, ExposeDirection::Left | ExposeDirection::Up);
-    let axes = |rect: &Rectangle<f64, Logical>| {
-        if horizontal {
-            (rect.loc.x, rect.size.w, rect.loc.y, rect.size.h)
-        } else {
-            (rect.loc.y, rect.size.h, rect.loc.x, rect.size.w)
-        }
+    use ExposeDirection::*;
+
+    const SAME_ROW: f64 = 1e-9;
+    let center = |rect: &Rectangle<f64, Logical>| rect.loc + rect.size.to_point().downscale(2.);
+    let current = center(rects.get(selected)?);
+    let row_y = match direction {
+        Left | Right => current.y,
+        Up | Down => rects
+            .iter()
+            .map(|rect| center(rect).y)
+            .filter(|&y| match direction {
+                Up => y < current.y - SAME_ROW,
+                _ => y > current.y + SAME_ROW,
+            })
+            .min_by(|a, b| (a - current.y).abs().total_cmp(&(b - current.y).abs()))?,
     };
-    let (start, length, cross_start, cross_length) = axes(rects.get(selected)?);
     rects
         .iter()
+        .map(center)
         .enumerate()
-        .filter_map(|(idx, rect)| {
-            let (other, other_length, cross, other_cross_length) = axes(rect);
-            let gap = if backwards {
-                start - (other + other_length)
-            } else {
-                other - (start + length)
-            };
-            let crosses =
-                cross < cross_start + cross_length && cross + other_cross_length > cross_start;
-            if idx == selected || gap < 0. || (horizontal && !crosses) {
-                return None;
-            }
-            // Top edges keep all thumbnails in a row equally close for Up and Down.
-            let distance = if horizontal {
-                gap
-            } else {
-                (other - start).abs()
-            };
-            let offset =
-                (cross + other_cross_length / 2. - (cross_start + cross_length / 2.)).abs();
-            Some((idx, (distance, offset)))
+        .filter(|(idx, pos)| {
+            *idx != selected
+                && (pos.y - row_y).abs() <= SAME_ROW
+                && match direction {
+                    Left => pos.x < current.x,
+                    Right => pos.x > current.x,
+                    _ => true,
+                }
         })
-        .min_by(|(_, (a_distance, a_offset)), (_, (b_distance, b_offset))| {
-            a_distance
-                .total_cmp(b_distance)
-                .then(a_offset.total_cmp(b_offset))
-        })
+        .min_by(|(_, a), (_, b)| (a.x - current.x).abs().total_cmp(&(b.x - current.x).abs()))
         .map(|(idx, _)| idx)
 }
 
@@ -753,385 +742,125 @@ pub(super) fn caption_alpha(
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct RowPlan {
-    start: usize,
-    height: f64,
-    penalty: f64,
-}
-
-fn row_penalty(width: f64, available_width: f64, count: usize) -> f64 {
-    let unused = 1. - width / available_width;
-    let singleton = if count == 1 { SINGLETON_ROW_PENALTY } else { 0. };
-    unused * unused + singleton
-}
-
-fn plan_rows(
-    sizes: &[Size<f64, Logical>],
-    available: Size<f64, Logical>,
-    gap: f64,
-    caption_space: f64,
-    scale: f64,
-    balance: bool,
-    plans: &mut [Option<RowPlan>],
-) {
-    plans[0] = Some(RowPlan {
-        height: -gap,
-        ..Default::default()
-    });
-    let key = |height, penalty| {
-        if balance {
-            (penalty, height)
-        } else {
-            (height, penalty)
-        }
-    };
-    // For each prefix, try every possible last row that fits in the available width.
-    for end in 1..=sizes.len() {
-        let mut best: Option<RowPlan> = None;
-        let mut width = -gap;
-        let mut row_height = 0_f64;
-        for (start, size) in sizes[..end].iter().enumerate().rev() {
-            width += size.w * scale + gap;
-            if width > available.w {
-                break;
-            }
-            row_height = row_height.max(size.h * scale);
-            let Some(previous) = plans[start] else {
-                continue;
-            };
-            let height = previous.height + gap + row_height + caption_space;
-            if height > available.h {
-                continue;
-            }
-            let penalty = previous.penalty + row_penalty(width, available.w, end - start);
-            if best.is_none_or(|best| key(height, penalty) < key(best.height, best.penalty)) {
-                best = Some(RowPlan {
-                    start,
-                    height,
-                    penalty,
-                });
-            }
-        }
-        plans[end] = best;
-    }
-}
-
-fn collect_rows<'a>(
-    sizes: &'a [Size<f64, Logical>],
-    plans: &[Option<RowPlan>],
-) -> Vec<&'a [Size<f64, Logical>]> {
-    let mut rows = Vec::new();
-    let mut end = sizes.len();
-    while end > 0 {
-        let start = plans[end].unwrap().start;
-        rows.push(&sizes[start..end]);
-        end = start;
-    }
-    rows.reverse();
-    rows
-}
-
-fn row_size(row: &[Size<f64, Logical>]) -> Size<f64, Logical> {
-    Size::from((
-        row.iter().map(|size| size.w).sum(),
-        row.iter().map(|size| size.h).fold(0., f64::max),
-    ))
-}
-
-fn scale_for_rows(
-    rows: &[&[Size<f64, Logical>]],
-    available: Size<f64, Logical>,
-    gap: f64,
-    caption_space: f64,
-) -> f64 {
-    let mut scale = MAX_THUMBNAIL_SCALE;
-    let mut height = 0.;
-    for row in rows {
-        let size = row_size(row);
-        scale = scale.min((available.w - (row.len() - 1) as f64 * gap) / size.w);
-        height += size.h;
-    }
-    let spacing = rows.len() as f64 * caption_space + (rows.len() - 1) as f64 * gap;
-    scale.min((available.h - spacing) / height)
-}
-
-struct Arrangement {
-    rects: Vec<Rectangle<f64, Logical>>,
-    size: Size<f64, Logical>,
-    scale: f64,
-    singleton_rows: usize,
-}
-
-impl Arrangement {
-    fn rows(rows: &[&[Size<f64, Logical>]], scale: f64, gap: f64, caption_space: f64) -> Self {
-        let row_widths: Vec<_> = rows
-            .iter()
-            .map(|row| row_size(row).w * scale + (row.len() - 1) as f64 * gap)
-            .collect();
-        let width_max = row_widths.iter().copied().fold(0., f64::max);
-        let mut y = 0.;
-        let mut rects = Vec::with_capacity(rows.iter().map(|row| row.len()).sum());
-        for (row, width) in rows.iter().zip(row_widths) {
-            let mut x = (width_max - width) / 2.;
-            for size in *row {
-                let size = size.upscale(scale);
-                rects.push(Rectangle::new(Point::from((x, y)), size));
-                x += size.w + gap;
-            }
-            y += row_size(row).h * scale + caption_space + gap;
-        }
-        Self {
-            rects,
-            size: Size::from((width_max, y - gap)),
-            scale,
-            singleton_rows: rows.iter().filter(|row| row.len() == 1).count(),
-        }
-    }
-
-    fn beside(
-        featured: Size<f64, Logical>,
-        featured_idx: usize,
-        rows: &[&[Size<f64, Logical>]],
-        available: Size<f64, Logical>,
-        gap: f64,
-        caption_space: f64,
-    ) -> Option<Self> {
-        // Fit each row with the featured thumbnail and the gap beside it.
-        let mut scale = scale_for_rows(rows, available, gap, caption_space)
-            .min((available.h - caption_space) / featured.h);
-        for row in rows {
-            scale =
-                scale.min((available.w - row.len() as f64 * gap) / (featured.w + row_size(row).w));
-        }
-        if scale <= 0. {
-            return None;
-        }
-        let mut group = Self::rows(rows, scale, gap, caption_space);
-        let featured = featured.upscale(scale);
-        let featured_height = featured.h + caption_space;
-        let height = featured_height.max(group.size.h);
-        let dx = featured.w + gap;
-        let dy = (height - group.size.h) / 2.;
-        // If the group contains a second large window, align the large pair at
-        // the top and tuck the smaller card underneath.
-        let align_top = group.rects.len() == 2
-            && group.rects.iter().any(|rect| rect.size.h >= featured.h * 0.75);
-        if align_top && group.rects[0].size.h < group.rects[1].size.h {
-            group.rects[0].loc.y = group.rects[1].size.h + caption_space + gap;
-            group.rects[1].loc.y = 0.;
-        }
-        for rect in &mut group.rects {
-            rect.loc += Point::from((dx, dy));
-        }
-        let featured_y = if align_top {
-            dy
-        } else {
-            (height - featured_height) / 2.
-        };
-        group.rects.insert(
-            featured_idx,
-            Rectangle::new(Point::from((0., featured_y)), featured),
-        );
-        group.size = Size::from((dx + group.size.w, height));
-        group.singleton_rows = 0;
-        Some(group)
-    }
-
-    fn penalty(&self, available: Size<f64, Logical>, caption_space: f64) -> f64 {
-        // Compare the shape of the whole arrangement with the working area, and
-        // prefer arrangements with less empty space between thumbnails.
-        let width = self.size.w / available.w;
-        let height = self.size.h / available.h;
-        let shape = 1. - width.min(height) / width.max(height);
-        let occupied: f64 = self
-            .rects
-            .iter()
-            .map(|rect| rect.size.w * (rect.size.h + caption_space))
-            .sum();
-        let empty = 1. - occupied / (self.size.w * self.size.h);
-        shape * shape + empty + self.singleton_rows as f64 * SINGLETON_ROW_PENALTY
-    }
-}
-
-/// Compare ordered rows and small side groups at a common scale capped at native size.
-/// Allow a small scale tradeoff below that cap for a more compact arrangement.
+/// Choose a grid from the window count and the shape of the working area.
+/// Each thumbnail fits its own cell at a scale capped at native size.
 pub(super) fn arrange(
     sizes: &[Size<f64, Logical>],
     area: Rectangle<f64, Logical>,
     gap: f64,
     captions_enabled: bool,
 ) -> Vec<Rectangle<f64, Logical>> {
-    if sizes.is_empty() {
+    let count = sizes.len();
+    if count == 0 {
         return Vec::new();
     }
 
-    let gap = window_gap(area, sizes.len(), gap);
-    let available: Size<f64, Logical> = Size::from((
-        (area.size.w - 2. * gap).max(1.),
-        (area.size.h - 2. * gap).max(1.),
-    ));
+    let gap = window_gap(area, count, gap);
     let caption_space = caption_space(area, captions_enabled);
-    let sizes: Vec<_> = sizes
-        .iter()
-        .map(|size| Size::from((size.w.max(1.), size.h.max(1.))))
-        .collect();
-    let mut plans = vec![None; sizes.len() + 1];
-    let mut plan = |scale| {
-        plan_rows(
-            &sizes,
-            available,
-            gap,
-            caption_space,
-            scale,
-            false,
-            &mut plans,
-        );
-        plans[sizes.len()].is_some()
-    };
-    let mut high = sizes.iter().fold(MAX_THUMBNAIL_SCALE, |scale, size| {
-        scale
-            .min(available.w / size.w)
-            .min((available.h - caption_space) / size.h)
-    });
-    let row_scale = if plan(high) {
-        high
-    } else {
-        let mut low = 0.;
-        for _ in 0..24 {
-            let mid = (low + high) / 2.;
-            if plan(mid) {
-                low = mid;
-            } else {
-                high = mid;
-            }
-        }
-        plan(low);
-        low
-    };
+    let available_width = (area.size.w - 2. * gap).max(1.);
+    let available_height = (area.size.h - 2. * gap).max(1.);
 
-    let mut candidates = Vec::new();
-    if matches!(sizes.len(), 3 | 4) {
-        let area = |size: &Size<f64, Logical>| size.w * size.h;
-        let (featured_idx, featured) = sizes
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| area(b).total_cmp(&area(a)))
-            .unwrap();
-        if sizes.iter().any(|size| area(featured) >= 2. * area(size)) {
-            let mut group = sizes.clone();
-            group.remove(featured_idx);
-            let stack: Vec<_> = group.chunks(1).collect();
-            candidates.extend(Arrangement::beside(
-                *featured,
-                featured_idx,
-                &stack,
-                available,
-                gap,
-                caption_space,
-            ));
-            if group.len() == 3 {
-                // Compare both orientations of a pair and a centered singleton.
-                for split in [1, 2] {
-                    let (top, bottom) = group.split_at(split);
-                    candidates.extend(Arrangement::beside(
-                        *featured,
-                        featured_idx,
-                        &[top, bottom],
-                        available,
-                        gap,
-                        caption_space,
-                    ));
-                }
-            }
-        }
-    }
-
-    let rows = collect_rows(&sizes, &plans);
-    let row_count = rows.len();
-    candidates.push(Arrangement::rows(&rows, row_scale, gap, caption_space));
-    let mut add_rows = |rows: &[&[Size<f64, Logical>]]| {
-        let scale = scale_for_rows(rows, available, gap, caption_space);
-        if scale > 0. {
-            candidates.push(Arrangement::rows(rows, scale, gap, caption_space));
-        }
-    };
-    if row_count > 1 {
-        for scale in [row_scale, row_scale * 0.95] {
-            plan_rows(
-                &sizes,
-                available,
-                gap,
-                caption_space,
-                scale,
-                true,
-                &mut plans,
-            );
-            if plans[sizes.len()].is_some() {
-                add_rows(&collect_rows(&sizes, &plans));
-            }
-        }
-    }
-    // The tightest fit can be a single strip of small windows. Also try rows
-    // with even counts, including one more row than the tightest fit.
-    if sizes.len() >= 4 {
-        for count in row_count.max(2)..=(row_count + 1).min(sizes.len()) {
-            let short = sizes.len() / count;
-            let extra = sizes.len() % count;
-            for longer_rows_first in [true, false] {
-                let mut remaining = sizes.as_slice();
-                let rows: Vec<_> = (0..count)
-                    .map(|i| {
-                        let longer = if longer_rows_first {
-                            i < extra
-                        } else {
-                            i >= count - extra
-                        };
-                        let (row, rest) = remaining.split_at(short + usize::from(longer));
-                        remaining = rest;
-                        row
-                    })
-                    .collect();
-                add_rows(&rows);
-            }
-        }
-    }
-
-    let max_scale = candidates
-        .iter()
-        .map(|candidate| candidate.scale)
-        .fold(row_scale, f64::max);
-    let min_scale = if max_scale == MAX_THUMBNAIL_SCALE {
-        max_scale
-    } else {
-        max_scale * 0.95
-    };
-    let mut best = candidates
-        .into_iter()
-        .filter(|candidate| candidate.scale >= min_scale)
-        .min_by(|a, b| {
-            a.penalty(available, caption_space)
-                .total_cmp(&b.penalty(available, caption_space))
+    let (rows, cols, cell) = (1..=count)
+        .map(|rows| {
+            let cols = count.div_ceil(rows);
+            let width = (available_width + gap) / cols as f64 - gap;
+            let height = (available_height + gap) / rows as f64 - gap - caption_space;
+            (rows, cols, Size::from((width, height)))
+        })
+        .filter(|(_, _, cell)| cell.h > 0.)
+        .max_by(|a, b| {
+            // Favor grids that fit a large 4:3 thumbnail and use most of their cells.
+            let score = |(rows, cols, cell): &(usize, usize, Size<f64, Logical>)| {
+                cell.h.min(cell.w * 0.75) / (rows * cols) as f64
+            };
+            score(a).total_cmp(&score(b))
         })
         .unwrap();
-    let offset =
-        area.loc + Point::from((gap, gap)) + (available - best.size).to_point().downscale(2.);
-    for rect in &mut best.rects {
-        rect.loc += offset;
+
+    let thumbnails: Vec<_> = sizes
+        .iter()
+        .map(|size| {
+            let size = Size::from((size.w.max(1.), size.h.max(1.)));
+            let scale = MAX_THUMBNAIL_SCALE.min(cell.w / size.w).min(cell.h / size.h);
+            size.upscale(scale)
+        })
+        .collect();
+    let width = thumbnails.iter().map(|size| size.w).fold(0., f64::max);
+    let height = thumbnails.iter().map(|size| size.h).fold(0., f64::max);
+    let pitch: Size<f64, Logical> = Size::from((width + gap, height + caption_space + gap));
+    let center = area.loc + area.size.to_point().downscale(2.);
+
+    // Spread the remainder across the rows, so no row ends up almost empty.
+    let mut cells = Vec::with_capacity(count);
+    for row in 0..rows {
+        let len = count / rows + usize::from(row < count % rows);
+        for col in 0..len {
+            let x = (col as f64 - (len - 1) as f64 / 2.) * pitch.w;
+            let y = (row as f64 - (rows - 1) as f64 / 2.) * pitch.h - caption_space / 2.;
+            cells.push((row, col, center + Point::from((x, y))));
+        }
     }
-    best.rects
+
+    let preview_area = |idx: usize| thumbnails[idx].w * thumbnails[idx].h;
+    let largest = (0..count).map(preview_area).fold(0., f64::max);
+    let (small, large): (Vec<_>, Vec<_>) =
+        (0..count).partition(|&idx| preview_area(idx) < largest / 2.);
+    let (minority, majority) = if small.len() <= large.len() {
+        (small, large)
+    } else {
+        (large, small)
+    };
+    let mut occupants = vec![None; count];
+    let mut rows_used = vec![0; rows];
+    let mut cols_used = vec![0; cols];
+    let mut parity = None;
+    // Spread the less common size across rows and columns. Process each size
+    // class in opening order and return targets in the original order.
+    for idx in minority {
+        let (slot, &(row, col, _)) = cells
+            .iter()
+            .enumerate()
+            .filter(|(slot, _)| occupants[*slot].is_none())
+            .min_by_key(|(_, (row, col, _))| {
+                (
+                    rows_used[*row],
+                    cols_used[*col],
+                    parity.is_some_and(|first| (row + col) % 2 != first),
+                    (2 * col + 1).abs_diff(cols),
+                    (2 * row + 1).abs_diff(rows),
+                )
+            })
+            .unwrap();
+        rows_used[row] += 1;
+        cols_used[col] += 1;
+        parity.get_or_insert((row + col) % 2);
+        occupants[slot] = Some(idx);
+    }
+
+    let mut targets = vec![Rectangle::default(); count];
+    let mut majority = majority.into_iter();
+    for ((_, _, center), occupant) in cells.into_iter().zip(occupants) {
+        let idx = occupant.unwrap_or_else(|| majority.next().unwrap());
+        let size = thumbnails[idx];
+        targets[idx] = Rectangle::new(center - size.to_point().downscale(2.), size);
+    }
+    targets
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn center(rect: Rectangle<f64, Logical>) -> Point<f64, Logical> {
+        rect.loc + rect.size.to_point().downscale(2.)
+    }
+
     #[test]
     fn navigation_stays_in_rows_and_uses_nearest_center_in_adjacent_row() {
         use ExposeDirection::*;
         let rects = [
             Rectangle::new((0., 0.).into(), (80., 60.).into()),
-            Rectangle::new((100., 0.).into(), (80., 40.).into()),
+            Rectangle::new((100., 10.).into(), (80., 40.).into()),
             Rectangle::new((200., 0.).into(), (80., 60.).into()),
             Rectangle::new((50., 100.).into(), (80., 60.).into()),
             Rectangle::new((150., 100.).into(), (80., 60.).into()),
@@ -1164,17 +893,6 @@ mod tests {
                 rect.size.h += caption_space(area, true);
                 rect
             };
-            let bounds = rects
-                .iter()
-                .copied()
-                .map(with_caption_space)
-                .reduce(|a, b| a.merge(b))
-                .unwrap();
-            let center = |rect: Rectangle<f64, Logical>| {
-                rect.loc + rect.size.to_point().downscale(2.)
-            };
-            let offset = center(bounds) - center(area);
-            assert!(offset.x.abs() < 1e-9 && offset.y.abs() < 1e-9);
             for (i, rect) in rects.iter().enumerate() {
                 let card = with_caption_space(*rect);
                 assert!(area.contains_rect(card));
@@ -1208,87 +926,65 @@ mod tests {
     }
 
     #[test]
-    fn small_window_does_not_take_a_row_above_two_large_windows() {
-        let area = Rectangle::from_size((1280., 720.).into());
-        let sizes = [(240., 160.).into(), (1000., 800.).into(), (1000., 800.).into()];
-        let rects = arrange(&sizes, area, WINDOW_GAP, true);
-        assert!((rects[1].loc.y - rects[2].loc.y).abs() < 1e-9);
-        assert!(rects[0].loc.y > rects[1].loc.y);
-        assert_eq!(neighbor(&rects, 1, ExposeDirection::Right), Some(2));
-        assert_eq!(neighbor(&rects, 2, ExposeDirection::Down), Some(0));
-        assert_eq!(neighbor(&rects, 0, ExposeDirection::Up), Some(2));
-    }
-
-    #[test]
-    fn arrow_navigation_through_a_stack_or_triangle_beside_a_large_window() {
+    fn two_small_windows_opened_together_go_on_different_rows_and_columns() {
         use ExposeDirection::*;
         let area = Rectangle::from_size((1280., 720.).into());
-        for (small, use_stack) in [((240., 160.), true), ((300., 250.), false)] {
-            let sizes = [small.into(), (800., 620.).into(), small.into(), small.into()];
-            let rects = arrange(&sizes, area, WINDOW_GAP, true);
-            for idx in [0, 2, 3] {
-                assert!(rects[idx].loc.x >= rects[1].loc.x + rects[1].size.w + WINDOW_GAP);
-                let left = neighbor(&rects, idx, Left).unwrap();
-                if left != 1 {
-                    assert!(!use_stack);
-                    assert_eq!(neighbor(&rects, left, Left), Some(1));
+        let small = Size::from((190., 140.));
+        let large = Size::from((1000., 800.));
+        let rects = arrange(&[small, small, large, large], area, WINDOW_GAP, true);
+        assert_eq!(rects[0].size, small);
+        assert_eq!(rects[1].size, small);
+        assert_eq!(rects[2].size, rects[3].size);
+        assert_eq!(center(rects[0]).x, center(rects[3]).x);
+        assert_eq!(center(rects[1]).x, center(rects[2]).x);
+        assert_eq!(neighbor(&rects, 0, Right), Some(2));
+        assert_eq!(neighbor(&rects, 2, Down), Some(1));
+        assert_eq!(neighbor(&rects, 1, Left), Some(3));
+        assert_eq!(neighbor(&rects, 3, Up), Some(0));
+    }
+
+    #[test]
+    fn three_small_and_three_large_windows_alternate() {
+        let area = Rectangle::from_size((1280., 720.).into());
+        let small = Size::from((190., 140.));
+        let large = Size::from((1000., 800.));
+        let rects = arrange(&[small, small, small, large, large, large], area, WINDOW_GAP, true);
+        for (idx, rect) in rects.iter().enumerate() {
+            for direction in [
+                ExposeDirection::Left,
+                ExposeDirection::Right,
+                ExposeDirection::Up,
+                ExposeDirection::Down,
+            ] {
+                if let Some(other) = neighbor(&rects, idx, direction) {
+                    assert_ne!(rect.size, rects[other].size);
                 }
             }
-            if use_stack {
-                assert_eq!(neighbor(&rects, 1, Right), Some(2));
-                assert_eq!(neighbor(&rects, 0, Down), Some(2));
-                assert_eq!(neighbor(&rects, 2, Down), Some(3));
-            } else {
-                let (upper, lower) = if rects[0].loc.y == rects[2].loc.y {
-                    (0, 3)
-                } else {
-                    assert_eq!(rects[2].loc.y, rects[3].loc.y);
-                    (0, 2)
-                };
-                assert!(neighbor(&rects, 1, Right).is_some());
-                assert!(neighbor(&rects, upper, Down).is_some());
-                assert!(neighbor(&rects, lower, Up).is_some());
-            }
         }
     }
 
     #[test]
-    fn four_windows_use_two_pairs_when_the_scale_is_close() {
-        let area = Rectangle::from_size(Size::from((1280., 720.)));
-        for (last_width, expected_rows) in [(1000., [2, 2]), (1680., [2, 2]), (1850., [3, 1])] {
-            let sizes = [
-                Size::from((700., 500.)),
-                Size::from((700., 500.)),
-                Size::from((400., 350.)),
-                Size::from((last_width, 500.)),
-            ];
-            let rects = arrange(&sizes, area, WINDOW_GAP, true);
-            let row_lengths: Vec<_> = rects
-                .chunk_by(|a, b| a.loc.y == b.loc.y)
-                .map(|row| row.len())
-                .collect();
-            assert_eq!(row_lengths, expected_rows);
-        }
+    fn a_small_window_can_sit_between_two_large_windows() {
+        let area = Rectangle::from_size((1280., 720.).into());
+        let large = Size::from((1000., 800.));
+        let small = Size::from((240., 160.));
+        let rects = arrange(&[small, large, large], area, WINDOW_GAP, true);
+        assert_eq!(center(rects[0]).y, center(rects[1]).y);
+        assert_eq!(center(rects[0]).y, center(rects[2]).y);
+        assert_eq!(neighbor(&rects, 1, ExposeDirection::Right), Some(0));
+        assert_eq!(neighbor(&rects, 0, ExposeDirection::Right), Some(2));
     }
 
     #[test]
-    fn rows_can_move_a_wide_window_to_the_next_row() {
-        let area = Rectangle::from_size(Size::from((1280., 720.)));
-        let sizes = [
-            Size::from((190., 160.)),
-            Size::from((190., 150.)),
-            Size::from((190., 155.)),
-            Size::from((480., 460.)),
-            Size::from((1000., 620.)),
-            Size::from((1000., 620.)),
-        ];
-        let rects = arrange(&sizes, area, WINDOW_GAP, true);
-        let row_lengths: Vec<_> = rects
-            .chunk_by(|a, b| a.loc.y == b.loc.y)
-            .map(|row| row.len())
-            .collect();
-        assert_eq!(row_lengths, [4, 2]);
-        assert!(rects[0].size.w / sizes[0].w > 0.55);
+    fn the_grid_uses_more_rows_on_a_portrait_output() {
+        let size = Size::from((400., 400.));
+        let area = Rectangle::new((30., 15.).into(), (600., 1200.).into());
+        let rects = arrange(&[size; 3], area, WINDOW_GAP, true);
+        assert_eq!(center(rects[0]).x, center(area).x);
+        assert_eq!(center(rects[2]).x, center(area).x);
+        assert_eq!(neighbor(&rects, 0, ExposeDirection::Right), None);
+        assert_eq!(neighbor(&rects, 0, ExposeDirection::Down), Some(1));
+        assert_eq!(neighbor(&rects, 1, ExposeDirection::Down), Some(2));
     }
 
     #[test]
