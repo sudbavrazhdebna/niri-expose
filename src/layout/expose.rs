@@ -675,7 +675,7 @@ pub enum ExposeDirection {
     Down,
 }
 
-/// Navigate between rows of thumbnail centers, using the final positions.
+/// Navigate the planned rows and columns, using the final positions.
 pub(super) fn neighbor(
     rects: &[Rectangle<f64, Logical>],
     selected: usize,
@@ -697,13 +697,27 @@ pub(super) fn neighbor(
             })
             .min_by(|a, b| (a - current.y).abs().total_cmp(&(b - current.y).abs()))?,
     };
-    rects
-        .iter()
-        .map(center)
-        .enumerate()
+    let in_row = |y: f64| {
+        rects
+            .iter()
+            .map(center)
+            .enumerate()
+            .filter(move |(_, pos)| (pos.y - y).abs() <= SAME_ROW)
+    };
+    if matches!(direction, Up | Down) {
+        let current_row = in_row(current.y);
+        let mut next_row: Vec<_> = in_row(row_y).collect();
+        if next_row.len() == current_row.clone().count() {
+            // Tight rows can have different thumbnail centers in the same column.
+            let col = current_row.filter(|(_, pos)| pos.x < current.x).count();
+            next_row.sort_unstable_by(|(_, a), (_, b)| a.x.total_cmp(&b.x));
+            return Some(next_row[col].0);
+        }
+    }
+
+    in_row(row_y)
         .filter(|(idx, pos)| {
             *idx != selected
-                && (pos.y - row_y).abs() <= SAME_ROW
                 && match direction {
                     Left => pos.x < current.x,
                     Right => pos.x > current.x,
@@ -742,8 +756,7 @@ pub(super) fn caption_alpha(
     }
 }
 
-/// Choose a grid from the window count and the shape of the working area.
-/// Each thumbnail fits its own cell at a scale capped at native size.
+/// Spread windows across balanced rows, then fit them at a shared scale.
 pub(super) fn arrange(
     sizes: &[Size<f64, Logical>],
     area: Rectangle<f64, Logical>,
@@ -760,7 +773,7 @@ pub(super) fn arrange(
     let available_width = (area.size.w - 2. * gap).max(1.);
     let available_height = (area.size.h - 2. * gap).max(1.);
 
-    let (rows, cols, cell) = (1..=count)
+    let (rows, cols, _) = (1..=count)
         .map(|rows| {
             let cols = count.div_ceil(rows);
             let width = (available_width + gap) / cols as f64 - gap;
@@ -777,34 +790,24 @@ pub(super) fn arrange(
         })
         .unwrap();
 
-    let thumbnails: Vec<_> = sizes
+    let sizes: Vec<_> = sizes
         .iter()
-        .map(|size| {
-            let size = Size::from((size.w.max(1.), size.h.max(1.)));
-            let scale = MAX_THUMBNAIL_SCALE.min(cell.w / size.w).min(cell.h / size.h);
-            size.upscale(scale)
-        })
+        .map(|size| Size::<f64, Logical>::from((size.w.max(1.), size.h.max(1.))))
         .collect();
-    let width = thumbnails.iter().map(|size| size.w).fold(0., f64::max);
-    let height = thumbnails.iter().map(|size| size.h).fold(0., f64::max);
-    let pitch: Size<f64, Logical> = Size::from((width + gap, height + caption_space + gap));
-    let center = area.loc + area.size.to_point().downscale(2.);
 
     // Spread the remainder across the rows, so no row ends up almost empty.
+    let row_len = |row| count / rows + usize::from(row < count % rows);
     let mut cells = Vec::with_capacity(count);
     for row in 0..rows {
-        let len = count / rows + usize::from(row < count % rows);
-        for col in 0..len {
-            let x = (col as f64 - (len - 1) as f64 / 2.) * pitch.w;
-            let y = (row as f64 - (rows - 1) as f64 / 2.) * pitch.h - caption_space / 2.;
-            cells.push((row, col, center + Point::from((x, y))));
+        for col in 0..row_len(row) {
+            cells.push((row, col));
         }
     }
 
-    let preview_area = |idx: usize| thumbnails[idx].w * thumbnails[idx].h;
-    let largest = (0..count).map(preview_area).fold(0., f64::max);
+    let window_area = |idx: usize| sizes[idx].w * sizes[idx].h;
+    let largest = (0..count).map(window_area).fold(0., f64::max);
     let (small, large): (Vec<_>, Vec<_>) =
-        (0..count).partition(|&idx| preview_area(idx) < largest / 2.);
+        (0..count).partition(|&idx| window_area(idx) < largest / 2.);
     let (minority, majority) = if small.len() <= large.len() {
         (small, large)
     } else {
@@ -817,11 +820,11 @@ pub(super) fn arrange(
     // Spread the less common size across rows and columns. Process each size
     // class in opening order and return targets in the original order.
     for idx in minority {
-        let (slot, &(row, col, _)) = cells
+        let (slot, &(row, col)) = cells
             .iter()
             .enumerate()
             .filter(|(slot, _)| occupants[*slot].is_none())
-            .min_by_key(|(_, (row, col, _))| {
+            .min_by_key(|(_, (row, col))| {
                 (
                     rows_used[*row],
                     cols_used[*col],
@@ -837,12 +840,44 @@ pub(super) fn arrange(
         occupants[slot] = Some(idx);
     }
 
-    let mut targets = vec![Rectangle::default(); count];
     let mut majority = majority.into_iter();
-    for ((_, _, center), occupant) in cells.into_iter().zip(occupants) {
-        let idx = occupant.unwrap_or_else(|| majority.next().unwrap());
-        let size = thumbnails[idx];
-        targets[idx] = Rectangle::new(center - size.to_point().downscale(2.), size);
+    let occupants: Vec<_> = occupants
+        .into_iter()
+        .map(|occupant| occupant.unwrap_or_else(|| majority.next().unwrap()))
+        .collect();
+    let mut remaining = occupants.as_slice();
+    let row_sizes: Vec<_> = (0..rows)
+        .map(|row| {
+            let (indices, rest) = remaining.split_at(row_len(row));
+            remaining = rest;
+            let width = indices.iter().map(|&idx| sizes[idx].w).sum::<f64>();
+            let height = indices.iter().map(|&idx| sizes[idx].h).fold(0., f64::max);
+            (indices, width, height)
+        })
+        .collect();
+
+    // Fit the whole arrangement at one scale so equal-sized text and controls
+    // still look equal across windows. Use the actual widths to keep even gaps.
+    let vertical_spacing = (rows - 1) as f64 * gap + rows as f64 * caption_space;
+    let total_height: f64 = row_sizes.iter().map(|(_, _, height)| height).sum();
+    let mut scale = MAX_THUMBNAIL_SCALE.min((available_height - vertical_spacing) / total_height);
+    for (indices, width, _) in &row_sizes {
+        scale = scale.min((available_width - (indices.len() - 1) as f64 * gap) / width);
+    }
+
+    let mut targets = vec![Rectangle::default(); count];
+    let mut y = area.loc.y + (area.size.h - total_height * scale - vertical_spacing) / 2.;
+    for (indices, width, height) in row_sizes {
+        let width = width * scale + (indices.len() - 1) as f64 * gap;
+        let mut x = area.loc.x + (area.size.w - width) / 2.;
+        let height = height * scale;
+        for &idx in indices {
+            let size = sizes[idx].upscale(scale);
+            let pos = Point::from((x, y + (height - size.h) / 2.));
+            targets[idx] = Rectangle::new(pos, size);
+            x += size.w + gap;
+        }
+        y += height + caption_space + gap;
     }
     targets
 }
@@ -932,11 +967,8 @@ mod tests {
         let small = Size::from((190., 140.));
         let large = Size::from((1000., 800.));
         let rects = arrange(&[small, small, large, large], area, WINDOW_GAP, true);
-        assert_eq!(rects[0].size, small);
-        assert_eq!(rects[1].size, small);
+        assert_eq!(rects[0].size, rects[1].size);
         assert_eq!(rects[2].size, rects[3].size);
-        assert_eq!(center(rects[0]).x, center(rects[3]).x);
-        assert_eq!(center(rects[1]).x, center(rects[2]).x);
         assert_eq!(neighbor(&rects, 0, Right), Some(2));
         assert_eq!(neighbor(&rects, 2, Down), Some(1));
         assert_eq!(neighbor(&rects, 1, Left), Some(3));
@@ -959,6 +991,27 @@ mod tests {
                 if let Some(other) = neighbor(&rects, idx, direction) {
                     assert_ne!(rect.size, rects[other].size);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn small_and_large_windows_share_scale_and_use_a_regular_gap() {
+        let area = Rectangle::from_size((1708., 1026.).into());
+        let small = Size::from((294., 220.));
+        let large = Size::from((1334., 884.));
+        let sizes = [small, small, small, large, large, large];
+        let rects = arrange(&sizes, area, WINDOW_GAP, true);
+        let scale = rects[0].size.w / small.w;
+        assert!(scale < 1.);
+        for (rect, size) in rects.iter().zip(sizes) {
+            assert!((rect.size.w / size.w - scale).abs() < 1e-9);
+            assert!((rect.size.h / size.h - scale).abs() < 1e-9);
+        }
+        for (idx, rect) in rects.iter().enumerate() {
+            if let Some(right) = neighbor(&rects, idx, ExposeDirection::Right) {
+                let gap = rects[right].loc.x - (rect.loc.x + rect.size.w);
+                assert!((gap - WINDOW_GAP).abs() < 1e-9);
             }
         }
     }
