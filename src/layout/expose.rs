@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::mem;
+use std::time::Duration;
 
 use smithay::backend::renderer::element::utils::{
     Relocate, RelocateRenderElement, RescaleRenderElement,
@@ -13,6 +14,7 @@ use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
 use super::monitor::{MonitorInnerRenderElement, MonitorRenderElement};
 use super::{Layout, LayoutElement};
 use crate::animation::{Animation, Clock, Curve};
+use crate::input::swipe_tracker::SwipeTracker;
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::scale_override::ScaleOverrideRenderElement;
@@ -28,6 +30,7 @@ const MAX_THUMBNAIL_SCALE: f64 = 1.;
 const SINGLETON_ROW_PENALTY: f64 = 0.125;
 const HOVER_SCALE: f64 = 0.02;
 const HOVER_DURATION_MS: u64 = 180;
+const EXPOSE_GESTURE_MOVEMENT: f64 = 180.;
 
 #[derive(Debug)]
 pub(super) struct ExposeWindow<I> {
@@ -164,7 +167,7 @@ impl<I> ExposeWindow<I> {
 pub(super) struct AllOutputsExpose<I> {
     pub(super) output: Output,
     pub(super) open: bool,
-    animation: Animation,
+    progress: ExposeProgress,
     windows: Vec<ExposeWindow<I>>,
     area: Rectangle<f64, Logical>,
     selected: usize,
@@ -177,6 +180,39 @@ enum AllOutputsExposeDestination {
     Layout,
     LocalExpose,
     Overview,
+    GestureOrigin,
+}
+
+#[derive(Debug)]
+enum ExposeProgress {
+    Animation(Animation),
+    Gesture(ExposeGesture),
+}
+
+#[derive(Debug)]
+struct ExposeGesture {
+    tracker: SwipeTracker,
+    start: f64,
+    was_open: bool,
+}
+
+impl ExposeProgress {
+    fn value(&self) -> f64 {
+        match self {
+            Self::Animation(animation) => animation.clamped_value().clamp(0., 1.),
+            Self::Gesture(gesture) => {
+                (gesture.start + gesture.tracker.pos() / EXPOSE_GESTURE_MOVEMENT).clamp(0., 1.)
+            }
+        }
+    }
+
+    fn is_done(&self) -> bool {
+        matches!(self, Self::Animation(animation) if animation.is_done())
+    }
+
+    fn is_animating(&self) -> bool {
+        matches!(self, Self::Animation(animation) if !animation.is_done())
+    }
 }
 
 impl<I> AllOutputsExpose<I> {
@@ -195,7 +231,7 @@ impl<I> AllOutputsExpose<I> {
         if !self.open {
             return None;
         }
-        let progress = self.animation.clamped_value();
+        let progress = self.progress.value();
         self.windows
             .iter()
             .rev()
@@ -209,7 +245,7 @@ impl<W: LayoutElement> Layout<W> {
     pub(super) fn expose_geometries_global(&self) -> Vec<(W::Id, Rectangle<f64, Logical>)> {
         if let Some(expose) = &self.all_outputs_expose {
             let offset = expose.output.current_location().to_f64();
-            let progress = expose.animation.clamped_value();
+            let progress = expose.progress.value();
             return expose
                 .windows
                 .iter()
@@ -282,12 +318,111 @@ impl<W: LayoutElement> Layout<W> {
             return;
         };
         self.open_all_outputs_expose(output);
+        self.finish_opening_all_outputs_expose();
+    }
+
+    fn finish_opening_all_outputs_expose(&mut self) {
         for mon in self.monitors_mut() {
             mon.cancel_expose();
         }
         self.overview_open = false;
         self.overview_progress = None;
         self.set_monitors_overview_state();
+    }
+
+    pub(crate) fn all_outputs_expose_gesture_begin(&mut self, opening: bool) -> bool {
+        let was_open = self.is_all_outputs_expose_open();
+        if opening == was_open || self.interactive_move.is_some() {
+            return false;
+        }
+
+        if opening {
+            let Some(output) = self.active_output().cloned() else {
+                return false;
+            };
+            self.open_all_outputs_expose(output);
+        }
+
+        let expose = self.all_outputs_expose.as_ref().unwrap();
+        let start = if opening { 0. } else { expose.progress.value() };
+        let settled = !opening && start == 1.;
+        let native = settled.then(|| self.all_outputs_expose_windows(&expose.output));
+        let expose = self.all_outputs_expose.as_mut().unwrap();
+        if let Some(native) = native {
+            // A window may have moved while its thumbnail was stationary.
+            expose.caption_from = 0.;
+            for window in &mut expose.windows {
+                if let Some(native) = native.iter().find(|native| native.id == window.id) {
+                    window.origin = native.target.loc;
+                    window.origin_size = native.target.size;
+                }
+                window.set_hovered(&self.clock, false);
+            }
+        }
+        expose.progress = ExposeProgress::Gesture(ExposeGesture {
+            tracker: SwipeTracker::new(),
+            start,
+            was_open,
+        });
+        true
+    }
+
+    pub(crate) fn all_outputs_expose_gesture_update(&mut self, dy: f64, timestamp: Duration) -> bool {
+        let Some(ExposeProgress::Gesture(gesture)) = self
+            .all_outputs_expose
+            .as_mut()
+            .map(|expose| &mut expose.progress)
+        else {
+            return false;
+        };
+        gesture.tracker.push(-dy, timestamp);
+        true
+    }
+
+    pub(crate) fn all_outputs_expose_gesture_end(
+        &mut self,
+        timestamp: Duration,
+        cancelled: bool,
+    ) -> bool {
+        let Some(expose) = self.all_outputs_expose.as_mut() else {
+            return false;
+        };
+        let progress = expose.progress.value();
+        let ExposeProgress::Gesture(gesture) = &mut expose.progress else {
+            return false;
+        };
+        gesture.tracker.push(0., timestamp);
+        let projected = gesture.start + gesture.tracker.projected_end_pos() / EXPOSE_GESTURE_MOVEMENT;
+        let open = if cancelled {
+            gesture.was_open
+        } else {
+            projected >= 0.5
+        };
+        if !open && gesture.was_open && gesture.start < 1. {
+            // An interrupted opening or relayout may have started from thumbnail positions.
+            self.close_all_outputs_expose();
+            return true;
+        }
+        let velocity = if cancelled {
+            0.
+        } else {
+            gesture.tracker.velocity() / EXPOSE_GESTURE_MOVEMENT
+        };
+        expose.progress = ExposeProgress::Animation(Animation::new(
+            self.clock.clone(),
+            progress,
+            f64::from(open),
+            velocity,
+            self.options.animations.expose_open_close.0,
+        ));
+        expose.open = open;
+        if open {
+            self.finish_opening_all_outputs_expose();
+        } else {
+            // Return to the geometry the gesture started from, including a previous overview.
+            expose.destination = AllOutputsExposeDestination::GestureOrigin;
+        }
+        true
     }
 
     /// Native coordinates relative to the host output, including offscreen workspaces.
@@ -346,7 +481,7 @@ impl<W: LayoutElement> Layout<W> {
         let selected = self.focus().map(|focused| focused.id().clone());
         if let Some(previous) = &mut self.all_outputs_expose {
             let offset = (previous.output.current_location() - output.current_location()).to_f64();
-            let progress = previous.animation.clamped_value();
+            let progress = previous.progress.value();
             if previous.open {
                 caption_from = previous.caption_from.max(caption_fade(progress));
             }
@@ -372,13 +507,13 @@ impl<W: LayoutElement> Layout<W> {
             selected,
             caption_from,
             destination: AllOutputsExposeDestination::Layout,
-            animation: Animation::new(
+            progress: ExposeProgress::Animation(Animation::new(
                 self.clock.clone(),
                 0.,
                 1.,
                 0.,
                 self.options.animations.expose_open_close.0,
-            ),
+            )),
         });
     }
 
@@ -386,7 +521,7 @@ impl<W: LayoutElement> Layout<W> {
         let Some(expose) = self
             .all_outputs_expose
             .as_ref()
-            .filter(|expose| expose.open)
+            .filter(|expose| expose.open && !matches!(expose.progress, ExposeProgress::Gesture(_)))
         else {
             return;
         };
@@ -454,7 +589,7 @@ impl<W: LayoutElement> Layout<W> {
         let Some(expose) = self.all_outputs_expose.as_mut() else {
             return;
         };
-        let progress = expose.animation.clamped_value();
+        let progress = expose.progress.value();
         let gap = window_gap(expose.area, expose.windows.len(), WINDOW_GAP);
         for window in &mut expose.windows {
             let rect = window.render_geometry(progress, gap);
@@ -467,13 +602,13 @@ impl<W: LayoutElement> Layout<W> {
         }
         expose.open = false;
         expose.destination = destination;
-        expose.animation = Animation::new(
+        expose.progress = ExposeProgress::Animation(Animation::new(
             self.clock.clone(),
             0.,
             1.,
             0.,
             self.options.animations.expose_open_close.0,
-        );
+        ));
     }
 
     fn local_expose_targets(&self, host: &Output) -> Vec<(W::Id, Rectangle<f64, Logical>)> {
@@ -506,7 +641,7 @@ impl<W: LayoutElement> Layout<W> {
         }
         let local = self.local_expose_targets(&host);
         let expose = self.all_outputs_expose.as_ref().unwrap();
-        let progress = expose.animation.clamped_value();
+        let progress = expose.progress.value();
         let targets = expose
             .windows
             .iter()
@@ -527,7 +662,7 @@ impl<W: LayoutElement> Layout<W> {
             return;
         };
         let host = expose.output.clone();
-        let progress = expose.animation.clamped_value();
+        let progress = expose.progress.value();
         let overview = self.all_outputs_expose_windows(&host);
         let targets = expose
             .windows
@@ -558,7 +693,7 @@ impl<W: LayoutElement> Layout<W> {
             return;
         };
         if !expose.open {
-            if expose.animation.is_done() {
+            if expose.progress.is_done() {
                 self.all_outputs_expose = None;
                 return;
             }
@@ -569,7 +704,9 @@ impl<W: LayoutElement> Layout<W> {
                     .into_iter()
                     .map(|window| (window.id, window.target))
                     .collect(),
-                AllOutputsExposeDestination::Overview => return,
+                AllOutputsExposeDestination::Overview | AllOutputsExposeDestination::GestureOrigin => {
+                    return;
+                }
                 AllOutputsExposeDestination::LocalExpose => {
                     self.local_expose_targets(&expose.output)
                 }
@@ -585,7 +722,7 @@ impl<W: LayoutElement> Layout<W> {
     pub(super) fn all_outputs_expose_animating(&self, output: Option<&Output>) -> bool {
         self.all_outputs_expose.as_ref().is_some_and(|expose| {
             output.is_none_or(|output| expose.output == *output)
-                && (!expose.animation.is_done()
+                && (expose.progress.is_animating()
                     || expose.windows.iter().any(ExposeWindow::hover_animating)
                     || self.monitors().any(|mon| mon.are_animations_ongoing()))
         })
@@ -600,7 +737,7 @@ impl<W: LayoutElement> Layout<W> {
         if let Some(expose) = self
             .all_outputs_expose
             .as_mut()
-            .filter(|expose| expose.open && expose.animation.is_done())
+            .filter(|expose| expose.open && expose.progress.is_done())
         {
             let hovered = hovered_on(&expose.output);
             for window in &mut expose.windows {
@@ -625,12 +762,12 @@ impl<W: LayoutElement> Layout<W> {
             .filter(|expose| expose.output == *output)
         {
             let scale = output.current_scale().fractional_scale();
-            let progress = expose.animation.clamped_value();
+            let progress = expose.progress.value();
             let settings = self.options.expose;
             let caption_alpha = caption_alpha(
-                expose.open,
+                expose.open || expose.destination == AllOutputsExposeDestination::GestureOrigin,
                 progress,
-                expose.caption_from,
+                if expose.open { expose.caption_from } else { 0. },
                 expose.area,
                 settings,
             );

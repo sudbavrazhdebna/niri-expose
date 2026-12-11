@@ -76,6 +76,13 @@ pub struct TabletData {
     pub aspect_ratio: f64,
 }
 
+#[derive(Debug)]
+pub(crate) enum ExposeSwipe {
+    Pending { dx: f64, dy: f64 },
+    Active,
+    Ignored,
+}
+
 pub enum AnyStartData<D: SeatHandler + TabletSeatHandler> {
     Pointer(PointerGrabStartData<D>),
     Touch(TouchGrabStartData<D>),
@@ -4091,7 +4098,7 @@ impl State {
             // We handled this event.
             return;
         } else if event.fingers() == 4 {
-            self.niri.gesture_swipe_4f_cumulative = Some((0., 0.));
+            self.niri.expose_swipe = Some(ExposeSwipe::Pending { dx: 0., dy: 0. });
 
             // We handled this event.
             return;
@@ -4130,9 +4137,9 @@ impl State {
             delta_y = libinput_event.dy_unaccelerated();
         }
 
-        if let Some((dx, dy)) = &mut self.niri.gesture_swipe_4f_cumulative {
-            *dx += delta_x;
-            *dy += delta_y;
+        if self.niri.expose_swipe.is_some() {
+            let timestamp = Duration::from_micros(event.time().micros());
+            self.update_expose_swipe(delta_x, delta_y, timestamp);
             return;
         }
 
@@ -4228,10 +4235,8 @@ impl State {
     }
 
     fn on_gesture_swipe_end<I: InputBackend>(&mut self, event: I::GestureSwipeEndEvent) {
-        if let Some((dx, dy)) = self.niri.gesture_swipe_4f_cumulative.take() {
-            if !event.cancelled() {
-                self.finish_four_finger_swipe(dx, dy);
-            }
+        let timestamp = Duration::from_micros(event.time().micros());
+        if self.end_expose_swipe(timestamp, event.cancelled()) {
             return;
         }
 
@@ -4272,19 +4277,67 @@ impl State {
         );
     }
 
-    fn finish_four_finger_swipe(&mut self, dx: f64, dy: f64) {
-        if dy.abs() <= dx.abs()
-            || dy.abs() < 50.
+    fn expose_swipe_blocked(&self) -> bool {
+        self.niri.is_locked()
             || self.niri.screenshot_ui.is_open()
             || self.niri.window_mru_ui.is_open()
-        {
+            || self.niri.exit_confirm_dialog.is_open()
+    }
+
+    fn update_expose_swipe(&mut self, dx: f64, mut dy: f64, timestamp: Duration) {
+        if self.expose_swipe_blocked() {
+            self.end_expose_swipe(timestamp, true);
+            self.niri.expose_swipe = Some(ExposeSwipe::Ignored);
             return;
         }
 
-        let open = dy < 0.;
-        if open != self.niri.layout.is_all_outputs_expose_open() {
-            self.do_action(Action::ToggleExposeAllOutputs, false);
+        match self.niri.expose_swipe.as_mut() {
+            Some(ExposeSwipe::Pending {
+                dx: total_x,
+                dy: total_y,
+            }) => {
+                *total_x += dx;
+                *total_y += dy;
+                // Use the same movement threshold as three-finger swipes to pick an axis.
+                if total_x.powi(2) + total_y.powi(2) < 16. * 16. {
+                    return;
+                }
+                dy = *total_y;
+                if dy.abs() <= total_x.abs()
+                    || !self.niri.layout.all_outputs_expose_gesture_begin(dy < 0.)
+                {
+                    self.niri.expose_swipe = Some(ExposeSwipe::Ignored);
+                    return;
+                }
+                self.niri.expose_swipe = Some(ExposeSwipe::Active);
+            }
+            Some(ExposeSwipe::Active) => (),
+            _ => return,
         }
+
+        if self
+            .niri
+            .layout
+            .all_outputs_expose_gesture_update(dy, timestamp)
+        {
+            self.niri.queue_redraw_all();
+        }
+    }
+
+    fn end_expose_swipe(&mut self, timestamp: Duration, cancelled: bool) -> bool {
+        let Some(swipe) = self.niri.expose_swipe.take() else {
+            return false;
+        };
+        let cancelled = cancelled || self.expose_swipe_blocked();
+        if matches!(swipe, ExposeSwipe::Active)
+            && self
+                .niri
+                .layout
+                .all_outputs_expose_gesture_end(timestamp, cancelled)
+        {
+            self.niri.queue_redraw_all();
+        }
+        true
     }
 
     fn on_gesture_pinch_begin<I: InputBackend>(&mut self, event: I::GesturePinchBeginEvent) {
@@ -5501,11 +5554,17 @@ mod tests {
         let output = fixture.niri_output(2);
         fixture.niri().layout.focus_output(&output);
 
-        fixture.niri_state().finish_four_finger_swipe(0., -30.);
-        fixture.niri_state().finish_four_finger_swipe(100., -55.);
+        let swipe = |fixture: &mut Fixture, dx, dy| {
+            let state = fixture.niri_state();
+            state.niri.expose_swipe = Some(ExposeSwipe::Pending { dx: 0., dy: 0. });
+            state.update_expose_swipe(dx, dy, Duration::ZERO);
+            assert!(state.end_expose_swipe(Duration::from_millis(200), false));
+        };
+        swipe(&mut fixture, 0., -30.);
+        swipe(&mut fixture, 100., -55.);
         assert!(!fixture.niri().layout.is_expose_open());
 
-        fixture.niri_state().finish_four_finger_swipe(5., -100.);
+        swipe(&mut fixture, 5., -180.);
         assert_eq!(
             fixture.niri().layout.all_outputs_expose_output(),
             Some(&output)
@@ -5513,7 +5572,8 @@ mod tests {
         assert!(!fixture.niri().layout.is_overview_open());
 
         fixture.niri_focus_output(1);
-        fixture.niri_state().finish_four_finger_swipe(0., 100.);
+        fixture.niri_complete_animations();
+        swipe(&mut fixture, 0., 180.);
         assert!(!fixture.niri().layout.is_expose_open());
     }
 

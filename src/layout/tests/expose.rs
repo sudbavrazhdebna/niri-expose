@@ -173,6 +173,62 @@ fn all_targets(
 }
 
 #[test]
+fn all_outputs_expose_geometry_follows_the_swipe_until_release() {
+    let mut layout = setup_two_outputs();
+    let native = overview_geometries(&layout);
+
+    assert!(layout.all_outputs_expose_gesture_begin(true));
+    assert!(layout.all_outputs_expose_gesture_update(-90., Duration::ZERO));
+    let halfway = layout.expose_geometries_global();
+    assert_ne!(halfway, native);
+    Op::AdvanceAnimations { msec_delta: 1000 }.apply(&mut layout);
+    assert_geometries_eq(&layout.expose_geometries_global(), &halfway);
+    assert!(layout.all_outputs_expose_gesture_update(90., Duration::from_secs(1)));
+    assert_geometries_eq(&layout.expose_geometries_global(), &native);
+    assert!(layout.all_outputs_expose_gesture_update(-120., Duration::from_secs(2)));
+    let before_release = layout.expose_geometries_global();
+    assert!(layout.all_outputs_expose_gesture_end(Duration::from_secs(3), false));
+    assert_geometries_eq(&layout.expose_geometries_global(), &before_release);
+    Op::AdvanceAnimations { msec_delta: 1000 }.apply(&mut layout);
+    assert!(layout.is_all_outputs_expose_open());
+    let open = layout.expose_geometries_global();
+
+    assert!(layout.all_outputs_expose_gesture_begin(false));
+    assert!(layout.all_outputs_expose_gesture_update(90., Duration::from_secs(4)));
+    assert_geometries_eq(&layout.expose_geometries_global(), &halfway);
+    assert!(layout.all_outputs_expose_gesture_end(Duration::from_secs(5), true));
+    assert_geometries_eq(&layout.expose_geometries_global(), &halfway);
+    Op::AdvanceAnimations { msec_delta: 1000 }.apply(&mut layout);
+    assert_geometries_eq(&layout.expose_geometries_global(), &open);
+
+    assert!(layout.all_outputs_expose_gesture_begin(false));
+    assert!(layout.all_outputs_expose_gesture_update(120., Duration::from_secs(6)));
+    let before_release = layout.expose_geometries_global();
+    assert!(layout.all_outputs_expose_gesture_end(Duration::from_secs(7), false));
+    assert!(!layout.is_all_outputs_expose_open());
+    assert_geometries_eq(&layout.expose_geometries_global(), &before_release);
+    Op::AdvanceAnimations { msec_delta: 1000 }.apply(&mut layout);
+    assert!(layout.all_outputs_expose_output().is_none());
+    layout.verify_invariants();
+}
+
+#[test]
+fn cancelling_an_expose_swipe_restores_overview() {
+    let mut layout = setup_two_outputs();
+    layout.open_overview();
+    Op::CompleteAnimations.apply(&mut layout);
+    let overview = overview_geometries(&layout);
+
+    assert!(layout.all_outputs_expose_gesture_begin(true));
+    assert!(layout.all_outputs_expose_gesture_update(-100., Duration::ZERO));
+    assert!(layout.all_outputs_expose_gesture_end(Duration::from_millis(200), true));
+    Op::AdvanceAnimations { msec_delta: 1000 }.apply(&mut layout);
+    assert!(layout.all_outputs_expose_output().is_none());
+    assert!(layout.is_overview_open());
+    assert_geometries_eq(&overview_geometries(&layout), &overview);
+}
+
+#[test]
 fn all_outputs_expose_shows_remote_windows_without_moving_them() {
     let mut layout = setup_two_outputs();
     let host = layout.active_output().unwrap().clone();
