@@ -12,6 +12,7 @@ use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_lay
     Anchor, KeyboardInteractivity,
 };
 use smithay::utils::{Logical, Physical, Point, Rectangle, Size, SERIAL_COUNTER};
+use wayland_client::protocol::wl_pointer::ButtonState;
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::client::{ClientId, LayerConfigureProps};
@@ -319,6 +320,67 @@ fn closing_expose_restores_keyboard_focus_before_the_animation_finishes() {
         let output = f.niri().layout.active_output().unwrap().clone();
         assert!(f.niri().layout.has_expose_on_output(&output));
         f.niri_complete_animations();
+    }
+}
+
+#[test]
+fn confirming_all_outputs_expose_moves_the_pointer_across_outputs() {
+    for window_output in [1, 2] {
+        for click in [true, false] {
+            let mut config = Config::default();
+            config.animations.expose_open_close.0.off = true;
+            let mut f = Fixture::with_config(config);
+            f.add_output(1, (1280, 720));
+            f.add_output(2, (1280, 720));
+            let id = f.add_client();
+            f.niri_focus_output(window_output);
+            create_window(&mut f, id);
+            f.niri_focus_output(1);
+            let output = f.niri_output(window_output);
+            let location = Point::from((640., 340.));
+
+            f.niri().layout.toggle_expose_all_outputs();
+            f.niri_complete_animations();
+            f.niri_state().move_cursor(location);
+            f.double_roundtrip(id);
+            assert!(f.niri().keyboard_focus.is_expose());
+
+            if click {
+                assert!(f.niri().window_under_cursor().is_some());
+                let client = f.client(id);
+                let manager = client.state.virtual_pointer_manager.as_ref().unwrap();
+                let pointer = manager.create_virtual_pointer(None, &client.qh, ());
+                const BTN_LEFT: u32 = 0x110;
+                pointer.button(0, BTN_LEFT, ButtonState::Pressed);
+                pointer.button(1, BTN_LEFT, ButtonState::Released);
+                pointer.frame();
+            } else {
+                let enter = Keycode::from(28u32 + 8);
+                f.niri_state()
+                    .on_keyboard(enter, KeyState::Pressed, InputTime::now(), &mut false);
+                f.niri_state().on_keyboard(
+                    enter,
+                    KeyState::Released,
+                    InputTime::now(),
+                    &mut false,
+                );
+            }
+            f.double_roundtrip(id);
+
+            assert!(!f.niri().layout.is_expose_open());
+            assert_eq!(f.niri().layout.active_output(), Some(&output));
+            assert!(matches!(
+                f.niri().keyboard_focus,
+                KeyboardFocus::Layout { surface: Some(_) }
+            ));
+            assert_eq!(f.niri().output_under_cursor(), Some(output));
+            if window_output == 1 {
+                assert_eq!(
+                    f.niri().seat.get_pointer().unwrap().current_location(),
+                    location
+                );
+            }
+        }
     }
 }
 

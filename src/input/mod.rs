@@ -653,11 +653,26 @@ impl State {
     fn handle_expose_key_action(&mut self, action: ExposeKeyAction) {
         match action {
             ExposeKeyAction::Close => self.niri.layout.close_expose(),
-            ExposeKeyAction::Confirm => self.niri.layout.confirm_expose(),
+            ExposeKeyAction::Confirm => {
+                if let Some(output) = self.niri.layout.active_output().cloned() {
+                    self.niri.layout.confirm_expose();
+                    self.warp_cursor_after_expose_selection(&output);
+                }
+            }
             ExposeKeyAction::Cycle(forward) => self.niri.layout.cycle_expose(forward),
             ExposeKeyAction::Focus(direction) => self.niri.layout.focus_expose(direction),
         }
         self.niri.queue_redraw_all();
+    }
+
+    fn warp_cursor_after_expose_selection(&mut self, expose_output: &Output) {
+        let Some(output) = self.niri.layout.active_output() else {
+            return;
+        };
+        if output != expose_output && self.niri.output_under_cursor().as_ref() != Some(output) {
+            let output = output.clone();
+            self.move_cursor_to_output(&output);
+        }
     }
 
     /// Start repeating a key action, stopping when the callback returns false.
@@ -2944,19 +2959,18 @@ impl State {
             self.niri.tablet_cursor_location = None;
 
             let under = self.niri.contents_under(pointer.current_location());
-            if under
-                .output
-                .as_ref()
-                .is_some_and(|output| self.niri.layout.is_expose_open_on_output(output))
-                && !self.niri.is_locked()
-                && !self.niri.screenshot_ui.is_open()
-                && !self.niri.window_mru_ui.is_open()
-                && under.layer.is_none()
-            {
+            if let Some(output) = under.output.as_ref().filter(|output| {
+                self.niri.layout.is_expose_open_on_output(output)
+                    && !self.niri.is_locked()
+                    && !self.niri.screenshot_ui.is_open()
+                    && !self.niri.window_mru_ui.is_open()
+                    && under.layer.is_none()
+            }) {
                 if button == Some(MouseButton::Left) {
                     if let Some(mapped) = self.niri.window_under_cursor() {
                         let window = mapped.window.clone();
                         self.niri.layout.select_expose_window(&window);
+                        self.warp_cursor_after_expose_selection(output);
                     }
                 } else if button == Some(MouseButton::Right) {
                     self.niri.layout.close_expose();
