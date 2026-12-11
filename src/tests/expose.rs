@@ -124,7 +124,6 @@ fn egl_expose_titles_follow_window_metadata_and_capture_rules() {
         let mut config = Config::default();
         config.layout.border.off = true;
         config.layout.focus_ring.off = true;
-        config.animations.expose_open_close.0.off = true;
         config.expose.show_icons = false;
         config.window_rules.push(WindowRule {
             block_out_from: Some(BlockOutFrom::ScreenCapture),
@@ -152,7 +151,11 @@ fn egl_expose_titles_follow_window_metadata_and_capture_rules() {
         } else {
             f.niri().layout.open_expose();
         }
-        f.niri_complete_animations();
+        let now = f.niri().clock.now_unadjusted();
+        f.niri().clock.set_unadjusted(now + Duration::from_secs(2));
+        f.niri().advance_animations();
+        // Keep any relayout caused by the resize at its first frame.
+        f.niri().clock.set_rate(0.);
 
         let render = |f: &mut Fixture, target| {
             f.niri().update_render_elements(Some(&output));
@@ -186,7 +189,7 @@ fn egl_expose_titles_follow_window_metadata_and_capture_rules() {
         };
         assert!(labels(initial).is_empty());
 
-        let long = "Длинный заголовок окна · ".repeat(100);
+        let long = "Длинный заголовок окна · ".repeat(20);
         f.client(client).window(&surface).set_title(&long);
         f.roundtrip(client);
         let full = labels(render(&mut f, RenderTarget::Output));
@@ -203,6 +206,13 @@ fn egl_expose_titles_follow_window_metadata_and_capture_rules() {
         assert_eq!(short.len(), 1);
         assert_ne!(short[0].0, full[0].0);
         assert!(short[0].1.size.w < full_geo.size.w);
+
+        let window = f.client(client).window(&surface);
+        window.set_size(120, 100);
+        window.ack_last_and_commit();
+        f.double_roundtrip(client);
+        assert_eq!(f.niri().layout.windows().next().unwrap().1.size().w, 120);
+        assert_eq!(labels(render(&mut f, RenderTarget::Output)).len(), 1);
 
         f.client(client).window(&surface).set_title(" ");
         f.roundtrip(client);
