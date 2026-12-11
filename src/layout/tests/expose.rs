@@ -194,7 +194,9 @@ fn all_outputs_expose_geometry_follows_the_swipe_until_release() {
     let open = layout.expose_geometries_global();
 
     assert!(layout.all_outputs_expose_gesture_begin(false));
-    assert!(layout.all_outputs_expose_gesture_update(90., Duration::from_secs(4)));
+    assert!(layout.all_outputs_expose_gesture_update(1.75, Duration::from_secs(4)));
+    assert_ne!(layout.expose_geometries_global(), open);
+    assert!(layout.all_outputs_expose_gesture_update(88.25, Duration::from_millis(4100)));
     assert_geometries_eq(&layout.expose_geometries_global(), &halfway);
     assert!(layout.all_outputs_expose_gesture_end(Duration::from_secs(5), true));
     assert_geometries_eq(&layout.expose_geometries_global(), &halfway);

@@ -4312,8 +4312,11 @@ impl State {
             }) => {
                 *total_x += dx;
                 *total_y += dy;
+                // An open Exposé can follow a downward swipe as soon as it is vertical.
+                let closing = *total_y > total_x.abs()
+                    && self.niri.layout.is_all_outputs_expose_open();
                 // Use the same movement threshold as three-finger swipes to pick an axis.
-                if total_x.powi(2) + total_y.powi(2) < 16. * 16. {
+                if !closing && total_x.powi(2) + total_y.powi(2) < 16. * 16. {
                     return;
                 }
                 dy = *total_y;
@@ -5589,6 +5592,28 @@ mod tests {
         fixture.niri_complete_animations();
         swipe(&mut fixture, 0., 180.);
         assert!(!fixture.niri().layout.is_expose_open());
+    }
+
+    #[test]
+    fn slow_four_finger_swipe_starts_closing_expose_as_soon_as_direction_is_clear() {
+        let mut config = Config::default();
+        config.animations.expose_open_close.0.off = true;
+        let mut fixture = Fixture::with_config(config);
+        fixture.add_output(1, (1280, 720));
+        fixture.niri().layout.toggle_expose_all_outputs();
+
+        let state = fixture.niri_state();
+        state.niri.expose_swipe = Some(ExposeSwipe::Pending { dx: 0., dy: 0. });
+        state.update_expose_swipe(1., 0.25, Duration::ZERO);
+        assert!(matches!(
+            state.niri.expose_swipe,
+            Some(ExposeSwipe::Pending { .. })
+        ));
+        state.update_expose_swipe(0.25, 1.5, Duration::from_millis(100));
+        assert!(matches!(state.niri.expose_swipe, Some(ExposeSwipe::Active)));
+
+        assert!(state.end_expose_swipe(Duration::from_millis(300), false));
+        assert!(state.niri.layout.is_all_outputs_expose_open());
     }
 
     #[test]
