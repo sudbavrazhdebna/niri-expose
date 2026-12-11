@@ -1,6 +1,7 @@
 //! Exposé geometry is computed once, before starting its transition.
 
 use std::cell::RefCell;
+use std::mem;
 
 use smithay::backend::renderer::element::utils::{
     Relocate, RelocateRenderElement, RescaleRenderElement,
@@ -40,6 +41,13 @@ pub(super) struct ExposeWindow<I> {
 }
 
 impl<I> ExposeWindow<I> {
+    pub(super) fn start_from(&mut self, previous: &mut Self, progress: f64, gap: f64) {
+        let rect = previous.render_geometry(progress, gap);
+        self.origin = rect.loc;
+        self.origin_size = rect.size;
+        self.caption = mem::take(&mut previous.caption);
+    }
+
     pub(super) fn geometry(&self, progress: f64) -> Rectangle<f64, Logical> {
         Rectangle::new(
             self.origin + (self.target.loc - self.origin).upscale(progress),
@@ -160,6 +168,7 @@ pub(super) struct AllOutputsExpose<I> {
     windows: Vec<ExposeWindow<I>>,
     area: Rectangle<f64, Logical>,
     selected: usize,
+    caption_from: f32,
     destination: AllOutputsExposeDestination,
 }
 
@@ -333,24 +342,27 @@ impl<W: LayoutElement> Layout<W> {
             WINDOW_GAP,
             self.options.expose.captions_enabled(),
         );
-        if let Some(previous) = &self.all_outputs_expose {
+        let mut caption_from = 0.;
+        let selected = self.focus().map(|focused| focused.id().clone());
+        if let Some(previous) = &mut self.all_outputs_expose {
             let offset = (previous.output.current_location() - output.current_location()).to_f64();
             let progress = previous.animation.clamped_value();
+            if previous.open {
+                caption_from = previous.caption_from.max(caption_fade(progress));
+            }
             let gap = window_gap(previous.area, previous.windows.len(), WINDOW_GAP);
             for window in &mut windows {
-                if let Some(old) = previous.windows.iter().find(|old| old.id == window.id) {
-                    let rect = old.render_geometry(progress, gap);
-                    window.origin = offset + rect.loc;
-                    window.origin_size = rect.size;
+                if let Some(old) = previous.windows.iter_mut().find(|old| old.id == window.id) {
+                    window.start_from(old, progress, gap);
+                    window.origin += offset;
                 }
             }
         }
         for (window, target) in windows.iter_mut().zip(targets) {
             window.target = target;
         }
-        let selected = self
-            .focus()
-            .and_then(|focused| windows.iter().position(|window| window.id == *focused.id()))
+        let selected = selected
+            .and_then(|id| windows.iter().position(|window| window.id == id))
             .unwrap_or(0);
         self.all_outputs_expose = Some(AllOutputsExpose {
             output,
@@ -358,6 +370,7 @@ impl<W: LayoutElement> Layout<W> {
             windows,
             area,
             selected,
+            caption_from,
             destination: AllOutputsExposeDestination::Layout,
             animation: Animation::new(
                 self.clock.clone(),
@@ -614,7 +627,13 @@ impl<W: LayoutElement> Layout<W> {
             let scale = output.current_scale().fractional_scale();
             let progress = expose.animation.clamped_value();
             let settings = self.options.expose;
-            let caption_alpha = caption_alpha(expose.open, progress, expose.area, settings);
+            let caption_alpha = caption_alpha(
+                expose.open,
+                progress,
+                expose.caption_from,
+                expose.area,
+                settings,
+            );
             let gap = window_gap(expose.area, expose.windows.len(), WINDOW_GAP);
             for (idx, window) in expose.windows.iter().enumerate().rev() {
                 let Some(tile) = self
@@ -635,8 +654,9 @@ impl<W: LayoutElement> Layout<W> {
                 ) {
                     push(caption);
                 }
-                let zoom_x = rect.size.w / tile.tile_size().w.max(1.);
-                let zoom_y = rect.size.h / tile.tile_size().h.max(1.);
+                let size = tile.animated_tile_size();
+                let zoom_x = rect.size.w / size.w.max(1.);
+                let zoom_y = rect.size.h / size.h.max(1.);
                 tile.render_expose(
                     ctx.r(),
                     Point::default(),
@@ -743,14 +763,19 @@ pub(super) fn window_gap(area: Rectangle<f64, Logical>, count: usize, gap: f64) 
 pub(super) fn caption_alpha(
     open: bool,
     progress: f64,
+    from: f32,
     area: Rectangle<f64, Logical>,
     settings: niri_config::Expose,
 ) -> f32 {
     if open && caption_space(area, settings.captions_enabled()) > 0. {
-        ((progress - 0.75) * 4.).clamp(0., 1.) as f32
+        from.max(caption_fade(progress))
     } else {
         0.
     }
+}
+
+pub(super) fn caption_fade(progress: f64) -> f32 {
+    ((progress - 0.75) * 4.).clamp(0., 1.) as f32
 }
 
 #[derive(Clone, Copy, Default)]

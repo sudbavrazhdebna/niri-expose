@@ -10,7 +10,7 @@ use smithay::backend::renderer::element::utils::{
 use smithay::output::Output;
 use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
 
-use super::expose::{caption_alpha, window_gap, ExposeWindow, WINDOW_GAP};
+use super::expose::{caption_alpha, caption_fade, window_gap, ExposeWindow, WINDOW_GAP};
 use super::insert_hint_element::{InsertHintElement, InsertHintRenderElement};
 use super::scrolling::{Column, ColumnWidth};
 use super::tile::{Tile, TileRenderElement};
@@ -102,6 +102,7 @@ struct Expose<I> {
     windows: Vec<ExposeWindow<I>>,
     area: Rectangle<f64, Logical>,
     selected: usize,
+    caption_from: f32,
 }
 
 #[derive(Debug)]
@@ -1105,18 +1106,20 @@ impl<W: LayoutElement> Monitor<W> {
             WINDOW_GAP,
             self.options.expose.captions_enabled(),
         );
-        if let Some(expose) = &self.expose {
+        let mut caption_from = 0.;
+        if let Some(expose) = &mut self.expose {
             let progress = expose.animation.clamped_value();
+            if expose.open {
+                caption_from = expose.caption_from.max(caption_fade(progress));
+            }
             let gap = window_gap(expose.area, expose.windows.len(), WINDOW_GAP);
             for (_, window) in &mut windows {
                 if let Some(previous) = expose
                     .windows
-                    .iter()
+                    .iter_mut()
                     .find(|previous| previous.id == window.id)
                 {
-                    let geo = previous.render_geometry(progress, gap);
-                    window.origin = geo.loc;
-                    window.origin_size = geo.size;
+                    window.start_from(previous, progress, gap);
                 }
             }
         }
@@ -1135,6 +1138,7 @@ impl<W: LayoutElement> Monitor<W> {
             open: true,
             area: self.working_area,
             selected,
+            caption_from,
             animation: Animation::new(
                 self.clock.clone(),
                 0.,
@@ -1965,7 +1969,13 @@ impl<W: LayoutElement> Monitor<W> {
         if let Some(expose) = &self.expose {
             let progress = expose.animation.clamped_value();
             let settings = self.options.expose;
-            let caption_alpha = caption_alpha(expose.open, progress, expose.area, settings);
+            let caption_alpha = caption_alpha(
+                expose.open,
+                progress,
+                expose.caption_from,
+                expose.area,
+                settings,
+            );
             let gap = window_gap(expose.area, expose.windows.len(), WINDOW_GAP);
             for (idx, window) in expose.windows.iter().enumerate().rev() {
                 let Some(tile) = self
@@ -1987,8 +1997,9 @@ impl<W: LayoutElement> Monitor<W> {
                 ) {
                     push(caption);
                 }
-                let zoom_x = geo.size.w / tile.tile_size().w.max(1.);
-                let zoom_y = geo.size.h / tile.tile_size().h.max(1.);
+                let size = tile.animated_tile_size();
+                let zoom_x = geo.size.w / size.w.max(1.);
+                let zoom_y = geo.size.h / size.h.max(1.);
                 tile.render_expose(
                     ctx.r(),
                     Point::default(),
