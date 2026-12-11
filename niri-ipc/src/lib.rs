@@ -1718,6 +1718,15 @@ pub enum Event {
         /// The new state of the overview.
         is_open: bool,
     },
+    /// The outputs displaying Exposé changed.
+    ///
+    /// This event is also sent when connecting to the event stream.
+    ExposeOutputsChanged {
+        /// Connector names of all outputs with Exposé open, sorted by name.
+        ///
+        /// In all-output Exposé, this lists the output displaying the thumbnails.
+        outputs: Vec<String>,
+    },
     /// The configuration was reloaded.
     ///
     /// You will always receive this event when connecting to the event stream, indicating the last

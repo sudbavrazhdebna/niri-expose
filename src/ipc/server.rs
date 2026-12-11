@@ -585,6 +585,7 @@ impl State {
         self.ipc_refresh_workspaces();
         self.ipc_refresh_windows();
         self.ipc_refresh_overview();
+        self.ipc_refresh_expose();
     }
 
     fn ipc_refresh_workspaces(&mut self) {
@@ -807,6 +808,29 @@ impl State {
         server.send_event(event);
     }
 
+    fn ipc_refresh_expose(&self) {
+        let Some(server) = &self.niri.ipc_server else {
+            return;
+        };
+
+        let layout = &self.niri.layout;
+        let mut outputs: Vec<_> = layout
+            .monitors()
+            .filter(|mon| layout.is_expose_open_on_output(mon.output()))
+            .map(|mon| mon.output_name().clone())
+            .collect();
+        outputs.sort_unstable();
+
+        let mut state = server.event_stream_state.borrow_mut();
+        if state.expose.outputs == outputs {
+            return;
+        }
+
+        let event = Event::ExposeOutputsChanged { outputs };
+        state.apply(event.clone());
+        server.send_event(event);
+    }
+
     pub fn ipc_refresh_casts(&mut self) {
         let Some(server) = &self.niri.ipc_server else {
             return;
@@ -982,5 +1006,120 @@ impl State {
         let event = Event::ScreenshotCaptured { path };
         state.apply(event.clone());
         server.send_event(event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::time::Duration;
+
+    use super::*;
+    use crate::tests::Fixture;
+
+    fn read_line(fixture: &mut Fixture, client: &mut BufReader<UnixStream>) -> String {
+        let mut line = String::new();
+        for _ in 0..100 {
+            fixture.state.server.dispatch();
+            match client.read_line(&mut line) {
+                Ok(0) => panic!("IPC client disconnected"),
+                Ok(_) => return line,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => (),
+                Err(err) => panic!("error reading IPC event: {err}"),
+            }
+        }
+        panic!("no IPC event received");
+    }
+
+    fn subscribe(fixture: &mut Fixture) -> BufReader<UnixStream> {
+        let (server, mut client) = UnixStream::pair().unwrap();
+        serde_json::to_writer(&mut client, &Request::EventStream).unwrap();
+        client.write_all(b"\n").unwrap();
+        client.set_nonblocking(true).unwrap();
+
+        on_new_ipc_client(fixture.niri_state(), server);
+        let mut client = BufReader::new(client);
+        let reply: Reply = serde_json::from_str(&read_line(fixture, &mut client)).unwrap();
+        assert!(matches!(reply, Ok(Response::Handled)));
+        client
+    }
+
+    fn expose_events(fixture: &mut Fixture, client: &mut BufReader<UnixStream>) -> Vec<Vec<String>> {
+        fixture.state.server.dispatch();
+        // Use an event as a marker so we can also assert that there were no Exposé updates.
+        fixture.niri_state().ipc_screenshot_taken(None);
+        let mut events = Vec::new();
+        loop {
+            match serde_json::from_str(&read_line(fixture, client)).unwrap() {
+                Event::ExposeOutputsChanged { outputs } => events.push(outputs),
+                Event::ScreenshotCaptured { path: None } => return events,
+                _ => (),
+            }
+        }
+    }
+
+    #[test]
+    fn ipc_expose_reports_initial_state_and_independent_outputs() {
+        let mut fixture = Fixture::new();
+        fixture.add_output(1, (1280, 720));
+        fixture.add_output(2, (1280, 720));
+        let first = fixture.niri_output(1);
+        let second = fixture.niri_output(2);
+        for output in [&second, &first] {
+            let layout = &mut fixture.niri().layout;
+            layout.focus_output(output);
+            layout.open_expose();
+        }
+        fixture.state.server.dispatch();
+
+        let mut client = subscribe(&mut fixture);
+        let mut outputs = vec![first.name(), second.name()];
+        outputs.sort_unstable();
+        assert_eq!(expose_events(&mut fixture, &mut client), [outputs]);
+        assert!(expose_events(&mut fixture, &mut client).is_empty());
+
+        fixture.niri().layout.close_expose();
+        assert_eq!(
+            expose_events(&mut fixture, &mut client),
+            [vec![second.name()]],
+        );
+
+        fixture.niri().layout.toggle_expose_all_outputs();
+        assert_eq!(expose_events(&mut fixture, &mut client), [vec![first.name()]]);
+
+        fixture.niri().remove_output(&first);
+        assert_eq!(
+            expose_events(&mut fixture, &mut client),
+            [Vec::<String>::new()],
+        );
+    }
+
+    #[test]
+    fn ipc_expose_reports_cancelled_swipe_and_keeps_overview_separate() {
+        let mut fixture = Fixture::new();
+        fixture.add_output(1, (1280, 720));
+        let output = fixture.niri_output(1);
+        let mut client = subscribe(&mut fixture);
+        assert_eq!(
+            expose_events(&mut fixture, &mut client),
+            [Vec::<String>::new()],
+        );
+
+        let layout = &mut fixture.niri().layout;
+        assert!(layout.open_overview());
+        assert!(expose_events(&mut fixture, &mut client).is_empty());
+
+        let layout = &mut fixture.niri().layout;
+        assert!(layout.all_outputs_expose_gesture_begin(true));
+        assert!(layout.all_outputs_expose_gesture_update(-120., Duration::ZERO));
+        assert_eq!(expose_events(&mut fixture, &mut client), [vec![output.name()]]);
+
+        let layout = &mut fixture.niri().layout;
+        assert!(layout.all_outputs_expose_gesture_end(Duration::from_millis(100), true));
+        assert!(layout.is_overview_open());
+        assert_eq!(
+            expose_events(&mut fixture, &mut client),
+            [Vec::<String>::new()],
+        );
     }
 }
