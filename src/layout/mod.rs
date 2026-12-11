@@ -3271,6 +3271,12 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn toggle_window_floating(&mut self, window: Option<&W::Id>) {
+        let expose_target = window
+            .is_none()
+            .then(|| self.expose_target().cloned())
+            .flatten();
+        let window = window.or(expose_target.as_ref());
+
         if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
             if window.is_none() || window == Some(move_.tile.window().id()) {
                 move_.is_floating = !move_.is_floating;
@@ -3334,6 +3340,12 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn set_window_floating(&mut self, window: Option<&W::Id>, floating: bool) {
+        let expose_target = window
+            .is_none()
+            .then(|| self.expose_target().cloned())
+            .flatten();
+        let window = window.or(expose_target.as_ref());
+
         if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
             if window.is_none() || window == Some(move_.tile.window().id()) {
                 if move_.is_floating != floating {

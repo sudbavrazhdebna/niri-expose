@@ -321,6 +321,18 @@ fn all_outputs_actions_apply_to_selection_without_changing_real_focus() {
         .unwrap()
         .1;
     assert_eq!(remote.requested_size().unwrap().w, 300);
+    layout.toggle_window_floating(None);
+    let (_, _, remote_workspace) = layout
+        .workspaces()
+        .find(|(_, _, ws)| ws.has_window(&3))
+        .unwrap();
+    assert!(remote_workspace.is_floating(&3));
+    layout.set_window_floating(None, false);
+    let (_, _, remote_workspace) = layout
+        .workspaces()
+        .find(|(_, _, ws)| ws.has_window(&3))
+        .unwrap();
+    assert!(!remote_workspace.is_floating(&3));
     assert_eq!(layout.active_output(), Some(&host));
     assert_eq!(
         *layout.active_monitor_ref().unwrap().active_window().unwrap().id(),
