@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use niri_config::animations::{Curve, EasingParams, Kind as AnimationKind};
 use niri_config::gestures::HotCorners;
 use niri_config::output::Output as OutputConfig;
 use niri_config::{Action, BlockOutFrom, Color, Config, WindowRule};
@@ -115,6 +116,32 @@ fn egl_expose_enlarges_the_thumbnail_under_the_pointer() {
         move_pointer(&mut f, (0., 0.).into());
         assert_eq!(render(&mut f), enlarged);
         f.niri().clock.set_unadjusted(start + Duration::from_millis(400));
+        assert_eq!(render(&mut f), base);
+
+        // A preview that lands under a stationary pointer finishes opening at its hovered size.
+        f.niri().layout.close_expose();
+        f.niri_complete_animations();
+        let mut config = Config::default();
+        config.animations.expose_open_close.0.kind = AnimationKind::Easing(EasingParams {
+            duration_ms: 100,
+            curve: Curve::Linear,
+        });
+        f.niri().layout.update_config(&config);
+        move_pointer(&mut f, center.to_f64().to_logical(1.));
+        let start = f.niri().clock.now_unadjusted();
+        if all_outputs {
+            f.niri().layout.toggle_expose_all_outputs();
+        } else {
+            f.niri().layout.open_expose();
+        }
+        render(&mut f);
+        f.niri().clock.set_unadjusted(start + Duration::from_millis(100));
+        assert_eq!(render(&mut f), enlarged);
+        f.niri().clock.set_unadjusted(start + Duration::from_millis(300));
+        assert_eq!(render(&mut f), enlarged);
+        move_pointer(&mut f, (0., 0.).into());
+        assert_eq!(render(&mut f), enlarged);
+        f.niri().clock.set_unadjusted(start + Duration::from_millis(500));
         assert_eq!(render(&mut f), base);
     }
 }

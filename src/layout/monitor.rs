@@ -10,7 +10,10 @@ use smithay::backend::renderer::element::utils::{
 use smithay::output::Output;
 use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
 
-use super::expose::{caption_alpha, caption_fade, window_gap, ExposeWindow, WINDOW_GAP};
+use super::expose::{
+    caption_alpha, caption_fade, update_window_hover, window_gap, ExposeHover, ExposeWindow,
+    WINDOW_GAP,
+};
 use super::insert_hint_element::{InsertHintElement, InsertHintRenderElement};
 use super::scrolling::{Column, ColumnWidth};
 use super::tile::{Tile, TileRenderElement};
@@ -1070,7 +1073,8 @@ impl<W: LayoutElement> Monitor<W> {
     pub(super) fn expose_window_target(&self, id: &W::Id) -> Option<Rectangle<f64, Logical>> {
         let expose = self.expose.as_ref()?;
         let window = expose.windows.iter().find(|window| window.id == *id)?;
-        Some(window.target)
+        let gap = window_gap(expose.area, expose.windows.len(), WINDOW_GAP);
+        Some(window.render_geometry(1., gap))
     }
 
     pub(super) fn open_expose(&mut self) {
@@ -1092,7 +1096,7 @@ impl<W: LayoutElement> Monitor<W> {
                             size: tile.tile_size(),
                             origin_size: tile.tile_size().upscale(zoom),
                             caption: Default::default(),
-                            hover_animation: None,
+                            hover: ExposeHover::Pending,
                         },
                     )
                 })
@@ -1164,7 +1168,7 @@ impl<W: LayoutElement> Monitor<W> {
             let geo = window.render_geometry(progress, gap);
             window.origin = geo.loc;
             window.origin_size = geo.size;
-            window.hover_animation = None;
+            window.hover = ExposeHover::None;
         }
         expose.animation = Animation::new(
             self.clock.clone(),
@@ -1176,17 +1180,17 @@ impl<W: LayoutElement> Monitor<W> {
         self.retarget_expose();
     }
 
-    pub(super) fn update_expose_hover(&mut self, hovered: Option<&W::Id>) {
-        let Some(expose) = self
-            .expose
-            .as_mut()
-            .filter(|expose| expose.open && expose.animation.is_done())
-        else {
+    pub(super) fn update_expose_hover(&mut self, pointer: Option<Point<f64, Logical>>) {
+        let Some(expose) = self.expose.as_mut().filter(|expose| expose.open) else {
             return;
         };
-        for window in &mut expose.windows {
-            window.set_hovered(&self.clock, hovered == Some(&window.id));
-        }
+        update_window_hover(
+            &mut expose.windows,
+            &self.clock,
+            pointer,
+            expose.animation.clamped_value(),
+            expose.animation.is_done(),
+        );
     }
 
     pub(super) fn selected_expose_window(&self) -> Option<&W::Id> {

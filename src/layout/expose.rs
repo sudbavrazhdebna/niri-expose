@@ -40,7 +40,15 @@ pub(super) struct ExposeWindow<I> {
     pub(super) size: Size<f64, Logical>,
     pub(super) origin_size: Size<f64, Logical>,
     pub(super) caption: RefCell<TitleTexture>,
-    pub(super) hover_animation: Option<Animation>,
+    pub(super) hover: ExposeHover,
+}
+
+#[derive(Debug)]
+pub(super) enum ExposeHover {
+    Pending,
+    Opening,
+    None,
+    Animated(Animation),
 }
 
 impl<I> ExposeWindow<I> {
@@ -52,11 +60,19 @@ impl<I> ExposeWindow<I> {
     }
 
     pub(super) fn geometry(&self, progress: f64) -> Rectangle<f64, Logical> {
+        self.geometry_toward(self.target, progress)
+    }
+
+    fn geometry_toward(
+        &self,
+        target: Rectangle<f64, Logical>,
+        progress: f64,
+    ) -> Rectangle<f64, Logical> {
         Rectangle::new(
-            self.origin + (self.target.loc - self.origin).upscale(progress),
+            self.origin + (target.loc - self.origin).upscale(progress),
             Size::from((
-                self.origin_size.w + (self.target.size.w - self.origin_size.w) * progress,
-                self.origin_size.h + (self.target.size.h - self.origin_size.h) * progress,
+                self.origin_size.w + (target.size.w - self.origin_size.w) * progress,
+                self.origin_size.h + (target.size.h - self.origin_size.h) * progress,
             )),
         )
     }
@@ -66,42 +82,49 @@ impl<I> ExposeWindow<I> {
         progress: f64,
         hover_growth: f64,
     ) -> Rectangle<f64, Logical> {
-        let rect = self.geometry(progress);
-        let hover = self
-            .hover_animation
-            .as_ref()
-            .map_or(0., Animation::clamped_value);
-        let scale = 1. + hover * HOVER_SCALE.min(hover_growth / rect.size.w.max(rect.size.h).max(1.));
-        let size = rect.size.upscale(scale);
-        Rectangle::new(rect.loc - (size - rect.size).to_point().downscale(2.), size)
+        match &self.hover {
+            ExposeHover::Opening => {
+                let target = hover_geometry(self.target, 1., hover_growth);
+                self.geometry_toward(target, progress)
+            }
+            ExposeHover::Animated(animation) => hover_geometry(
+                self.geometry(progress),
+                animation.clamped_value(),
+                hover_growth,
+            ),
+            ExposeHover::Pending | ExposeHover::None => self.geometry(progress),
+        }
     }
 
-    pub(super) fn set_hovered(&mut self, clock: &Clock, hovered: bool) {
-        let to = if hovered { 1. } else { 0. };
-        let from = if let Some(animation) = &self.hover_animation {
-            if animation.to() == to {
-                return;
-            }
-            animation.clamped_value()
-        } else {
-            0.
+    fn set_hovered(&mut self, clock: &Clock, hovered: bool) {
+        let to = f64::from(hovered);
+        let from = match &self.hover {
+            ExposeHover::Opening if hovered => return,
+            ExposeHover::Opening => 1.,
+            ExposeHover::Animated(animation) if animation.to() == to => return,
+            ExposeHover::Animated(animation) => animation.clamped_value(),
+            ExposeHover::Pending | ExposeHover::None => 0.,
         };
-        self.hover_animation = (from != to).then(|| {
-            Animation::ease(
+        self.hover = if from == to {
+            if hovered {
+                ExposeHover::Opening
+            } else {
+                ExposeHover::None
+            }
+        } else {
+            ExposeHover::Animated(Animation::ease(
                 clock.clone(),
                 from,
                 to,
                 0.,
                 HOVER_DURATION_MS,
                 Curve::EaseOutQuad,
-            )
-        });
+            ))
+        };
     }
 
     pub(super) fn hover_animating(&self) -> bool {
-        self.hover_animation
-            .as_ref()
-            .is_some_and(|animation| !animation.is_done())
+        matches!(&self.hover, ExposeHover::Animated(animation) if !animation.is_done())
     }
 
     pub(super) fn render_caption<R: NiriRenderer>(
@@ -160,6 +183,55 @@ impl<I> ExposeWindow<I> {
             Point::default(),
             Relocate::Relative,
         ))
+    }
+}
+
+fn hover_geometry(
+    rect: Rectangle<f64, Logical>,
+    hover: f64,
+    hover_growth: f64,
+) -> Rectangle<f64, Logical> {
+    let scale = 1. + hover * HOVER_SCALE.min(hover_growth / rect.size.w.max(rect.size.h).max(1.));
+    let size = rect.size.upscale(scale);
+    Rectangle::new(rect.loc - (size - rect.size).to_point().downscale(2.), size)
+}
+
+pub(super) fn update_window_hover<I>(
+    windows: &mut [ExposeWindow<I>],
+    clock: &Clock,
+    pointer: Option<Point<f64, Logical>>,
+    progress: f64,
+    settled: bool,
+) {
+    let opening = windows
+        .first()
+        .is_some_and(|window| matches!(window.hover, ExposeHover::Pending));
+    if !opening && !settled {
+        return;
+    }
+
+    // At the start of the transition, pick the preview that will land under the pointer.
+    let hovered = pointer.and_then(|pos| {
+        windows.iter().rposition(|window| {
+            let rect = if opening {
+                window.target
+            } else {
+                window.geometry(progress)
+            };
+            rect.contains(pos)
+        })
+    });
+    for (idx, window) in windows.iter_mut().enumerate() {
+        let hovered = Some(idx) == hovered;
+        if opening {
+            window.hover = if hovered {
+                ExposeHover::Opening
+            } else {
+                ExposeHover::None
+            };
+        } else {
+            window.set_hovered(clock, hovered);
+        }
     }
 }
 
@@ -453,7 +525,7 @@ impl<W: LayoutElement> Layout<W> {
                                     target: native,
                                     size,
                                     caption: Default::default(),
-                                    hover_animation: None,
+                                    hover: ExposeHover::Pending,
                                 },
                             )
                         })
@@ -595,7 +667,7 @@ impl<W: LayoutElement> Layout<W> {
             let rect = window.render_geometry(progress, gap);
             window.origin = rect.loc;
             window.origin_size = rect.size;
-            window.hover_animation = None;
+            window.hover = ExposeHover::None;
             if let Some((_, target)) = targets.iter().find(|(id, _)| *id == window.id) {
                 window.target = *target;
             }
@@ -728,24 +800,27 @@ impl<W: LayoutElement> Layout<W> {
         })
     }
 
-    pub(crate) fn update_expose_hover(&mut self, hovered: Option<(&Output, &W::Id)>) {
-        let hovered_on = |output: &Output| {
-            hovered
+    pub(crate) fn update_expose_hover(&mut self, pointer: Option<(&Output, Point<f64, Logical>)>) {
+        let pointer_on = |output: &Output| {
+            pointer
                 .filter(|(under, _)| *under == output)
-                .map(|(_, id)| id)
+                .map(|(_, pos)| pos)
         };
         if let Some(expose) = self
             .all_outputs_expose
             .as_mut()
-            .filter(|expose| expose.open && expose.progress.is_done())
+            .filter(|expose| expose.open)
         {
-            let hovered = hovered_on(&expose.output);
-            for window in &mut expose.windows {
-                window.set_hovered(&self.clock, hovered == Some(&window.id));
-            }
+            update_window_hover(
+                &mut expose.windows,
+                &self.clock,
+                pointer_on(&expose.output),
+                expose.progress.value(),
+                expose.progress.is_done(),
+            );
         }
         for mon in self.monitors_mut() {
-            mon.update_expose_hover(hovered_on(&mon.output));
+            mon.update_expose_hover(pointer_on(&mon.output));
         }
     }
 

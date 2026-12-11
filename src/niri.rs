@@ -3430,19 +3430,7 @@ impl Niri {
     /// The cursor may be inside the window's activation region, but not within the window's input
     /// region.
     pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<&Mapped> {
-        if self.exit_confirm_dialog.is_open()
-            || self.is_locked()
-            || self.screenshot_ui.is_open()
-            || self.window_mru_ui.is_open()
-        {
-            return None;
-        }
-
-        let (output, pos_within_output) = self.output_under(pos)?;
-
-        if self.is_sticky_obscured_under(output, pos_within_output) {
-            return None;
-        }
+        let (output, pos_within_output) = self.output_under_for_window_hit(pos)?;
 
         if let Some((window, _loc)) = self
             .layout
@@ -3457,6 +3445,21 @@ impl Niri {
 
         let (window, _loc) = self.layout.window_under(output, pos_within_output)?;
         Some(window)
+    }
+
+    fn output_under_for_window_hit(
+        &self,
+        pos: Point<f64, Logical>,
+    ) -> Option<(&Output, Point<f64, Logical>)> {
+        if self.exit_confirm_dialog.is_open()
+            || self.is_locked()
+            || self.screenshot_ui.is_open()
+            || self.window_mru_ui.is_open()
+        {
+            return None;
+        }
+        let (output, pos) = self.output_under(pos)?;
+        (!self.is_sticky_obscured_under(output, pos)).then_some((output, pos))
     }
 
     /// Returns the window under the cursor to be activated.
@@ -4287,15 +4290,14 @@ impl Niri {
         self.layout.update_render_elements(output);
 
         if self.layout.is_expose_open() {
-            let hovered = if self.pointer_visibility.is_visible() {
-                self.output_under_cursor().and_then(|output| {
-                    self.window_under_cursor()
-                        .map(|window| (output, LayoutElement::id(window).clone()))
-                })
+            let pointer = if self.pointer_visibility.is_visible() {
+                let pos = self.seat.get_pointer().unwrap().current_location();
+                self.output_under_for_window_hit(pos)
+                    .map(|(output, pos)| (output.clone(), pos))
             } else {
                 None
             };
-            self.layout.update_expose_hover(hovered.as_ref().map(|(output, id)| (output, id)));
+            self.layout.update_expose_hover(pointer.as_ref().map(|(output, pos)| (output, *pos)));
         }
 
         for (out, state) in self.output_state.iter_mut() {
