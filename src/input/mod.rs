@@ -3006,7 +3006,7 @@ impl State {
                         self.warp_cursor_after_expose_selection(output);
                     }
                 } else if button == Some(MouseButton::Right) {
-                    self.niri.layout.close_expose();
+                    self.niri.layout.close_expose_on_output(output);
                 }
                 self.niri.suppressed_buttons.insert(button_code);
                 self.niri.queue_redraw_all();

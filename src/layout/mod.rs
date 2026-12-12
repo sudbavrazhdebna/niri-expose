@@ -4813,7 +4813,7 @@ impl<W: LayoutElement> Layout<W> {
         self.close_expose_on_output(&output);
     }
 
-    fn close_expose_on_output(&mut self, output: &Output) {
+    pub(crate) fn close_expose_on_output(&mut self, output: &Output) {
         if self
             .all_outputs_expose
             .as_ref()

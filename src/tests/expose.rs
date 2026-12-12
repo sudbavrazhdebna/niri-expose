@@ -485,6 +485,38 @@ fn confirming_all_outputs_expose_moves_the_pointer_across_outputs() {
 }
 
 #[test]
+fn right_click_closes_expose_on_the_output_under_the_cursor() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1280, 720));
+    f.add_output(2, (1280, 720));
+    let first = f.niri_output(1);
+    let second = f.niri_output(2);
+    for number in [2, 1] {
+        f.niri_focus_output(number);
+        f.niri().layout.open_expose();
+    }
+    f.niri_complete_animations();
+    let location = second.current_location().to_f64() + Point::from((640., 340.));
+    f.niri_state().move_cursor(location);
+    assert_eq!(f.niri().layout.active_output(), Some(&first));
+    assert_eq!(f.niri().output_under_cursor(), Some(second.clone()));
+
+    let id = f.add_client();
+    let client = f.client(id);
+    let manager = client.state.virtual_pointer_manager.as_ref().unwrap();
+    let pointer = manager.create_virtual_pointer(None, &client.qh, ());
+    const BTN_RIGHT: u32 = 0x111;
+    pointer.button(0, BTN_RIGHT, ButtonState::Pressed);
+    pointer.button(1, BTN_RIGHT, ButtonState::Released);
+    pointer.frame();
+    f.double_roundtrip(id);
+
+    assert!(!f.niri().layout.is_expose_open_on_output(&second));
+    assert!(f.niri().layout.is_expose_open_on_output(&first));
+    assert_eq!(f.niri().layout.active_output(), Some(&first));
+}
+
+#[test]
 fn top_layer_launcher_receives_focus_and_pointer_input_in_expose() {
     let mut f = Fixture::new();
     f.add_output(1, (1280, 720));
