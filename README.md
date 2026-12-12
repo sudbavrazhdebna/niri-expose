@@ -1,3 +1,84 @@
+# Niri Exposé
+
+An Exposé-style window picker for [Niri](https://github.com/niri-wm/niri), based on the original implementation by [rywby-dot](https://github.com/rywby-dot/niri).
+See windows from every workspace as thumbnails with application icons and titles.
+
+![Niri Exposé showing Firefox, Text Editor, Terminal, and Calculator from three workspaces](docs/wiki/img/expose.png)
+
+- **Current monitor.** Show windows from every workspace on the focused monitor.
+- **All monitors.** Gather every window on the focused monitor. Choosing one takes you to its original monitor and workspace.
+- **Controls.** Click a thumbnail to focus its window. Use Tab or the arrow keys to select a window with the keyboard, then Enter to confirm. Escape dismisses Exposé. Swipe up with four fingers for all-monitor Exposé and down to close it.
+
+## Build and try it
+
+Install the [Niri build dependencies](docs/wiki/Getting-Started.md#building) for your distribution, including GLib development headers (`libglib2.0-dev` on Debian and Ubuntu, `glib2-devel` on Fedora).
+
+```sh
+git clone --branch expose-local https://github.com/sudbavrazhdebna/niri-expose.git
+cd niri-expose
+cargo build --locked --release --bin niri
+```
+
+From an existing graphical session, use this temporary configuration to try the fork in a window. With Alacritty installed, press **F4** to open a terminal and **F1** through **F3** to switch workspaces. Press **F7** for Exposé or **F8** for all-monitor Exposé.
+
+```sh
+demo_config=$(mktemp)
+cat > "$demo_config" <<'KDL'
+hotkey-overlay { skip-at-startup; }
+binds {
+    F1 repeat=false { focus-workspace 1; }
+    F2 repeat=false { focus-workspace 2; }
+    F3 repeat=false { focus-workspace 3; }
+    F4 repeat=false { spawn "alacritty"; }
+    F7 repeat=false { toggle-expose; }
+    F8 repeat=false { toggle-expose-all-outputs; }
+}
+KDL
+./target/release/niri --config "$demo_config"
+```
+
+## Use it in your Niri session
+
+For an existing systemd-managed Niri session, install the fork alongside your distribution's binary.
+
+```sh
+install -Dm755 target/release/niri "$HOME/.local/bin/niri-expose"
+```
+
+Create `expose-session.kdl` next to your existing `config.kdl` in `${XDG_CONFIG_HOME:-$HOME/.config}/niri`. Choose unused shortcuts if you already use these combinations.
+
+```kdl
+include "config.kdl"
+
+binds {
+    Mod+E repeat=false { toggle-expose; }
+    Mod+Shift+S repeat=false { toggle-expose-all-outputs; }
+}
+```
+
+Validate the new configuration and open a dedicated service override.
+
+```sh
+"$HOME/.local/bin/niri-expose" validate --config "${XDG_CONFIG_HOME:-$HOME/.config}/niri/expose-session.kdl"
+systemctl --user edit --drop-in=90-niri-expose.conf niri.service
+```
+
+Paste this into the override.
+
+```ini
+[Service]
+ExecStart=
+ExecStart="%h/.local/bin/niri-expose" --session --config "%E/niri/expose-session.kdl"
+```
+
+Log out and back in to start the fork. To return to the packaged compositor, remove `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/niri.service.d/90-niri-expose.conf`, run `systemctl --user daemon-reload`, and log in again.
+
+See the [Exposé guide](docs/wiki/Overview.md#exposé) for hot corners and navigation, and the [caption settings](docs/wiki/Configuration:-Miscellaneous.md#expose) to configure titles and icons.
+
+---
+
+## Upstream Niri
+
 <h1 align="center"><img alt="niri" src="https://github.com/user-attachments/assets/07d05cd0-d5dc-4a28-9a35-51bae8f119a0"></h1>
 <p align="center">A scrollable-tiling Wayland compositor.</p>
 <p align="center">
