@@ -203,6 +203,7 @@ pub(super) fn update_window_hover<I>(
     pointer: Option<Point<f64, Logical>>,
     progress: f64,
     settled: bool,
+    gap: f64,
 ) {
     let opening = windows
         .first()
@@ -217,7 +218,7 @@ pub(super) fn update_window_hover<I>(
             let rect = if opening {
                 window.target
             } else {
-                window.geometry(progress)
+                window.render_geometry(progress, gap)
             };
             rect.contains(pos)
         })
@@ -305,10 +306,11 @@ impl<I> AllOutputsExpose<I> {
             return None;
         }
         let progress = self.progress.value();
+        let gap = window_gap(self.area, self.windows.len(), WINDOW_GAP);
         self.windows
             .iter()
             .rev()
-            .find(|window| window.geometry(progress).contains(pos))
+            .find(|window| window.render_geometry(progress, gap).contains(pos))
             .map(|window| &window.id)
     }
 }
@@ -849,12 +851,14 @@ impl<W: LayoutElement> Layout<W> {
             .as_mut()
             .filter(|expose| expose.open)
         {
+            let gap = window_gap(expose.area, expose.windows.len(), WINDOW_GAP);
             update_window_hover(
                 &mut expose.windows,
                 &self.clock,
                 pointer_on(&expose.output),
                 expose.progress.value(),
                 expose.progress.is_done(),
+                gap,
             );
         }
         for mon in self.monitors_mut() {

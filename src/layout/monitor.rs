@@ -1184,12 +1184,14 @@ impl<W: LayoutElement> Monitor<W> {
         let Some(expose) = self.expose.as_mut().filter(|expose| expose.open) else {
             return;
         };
+        let gap = window_gap(expose.area, expose.windows.len(), WINDOW_GAP);
         update_window_hover(
             &mut expose.windows,
             &self.clock,
             pointer,
             expose.animation.clamped_value(),
             expose.animation.is_done(),
+            gap,
         );
     }
 
@@ -1847,11 +1849,10 @@ impl<W: LayoutElement> Monitor<W> {
                 return None;
             }
             let progress = expose.animation.clamped_value();
-            let window = expose
-                .windows
-                .iter()
-                .rev()
-                .find(|window| window.geometry(progress).contains(pos_within_output))?;
+            let gap = window_gap(expose.area, expose.windows.len(), WINDOW_GAP);
+            let window = expose.windows.iter().rev().find(|window| {
+                window.render_geometry(progress, gap).contains(pos_within_output)
+            })?;
             let win = self.windows().find(|win| *win.id() == window.id)?;
             return Some((
                 win,

@@ -113,9 +113,19 @@ fn egl_expose_enlarges_the_thumbnail_under_the_pointer() {
         let enlarged_center = enlarged.loc + enlarged.size.downscale(2).to_point();
         assert!((center.x - enlarged_center.x).abs() <= 1);
         assert!((center.y - enlarged_center.y).abs() <= 1);
-        move_pointer(&mut f, (0., 0.).into());
+
+        // The extra pixels are interactive and keep the thumbnail hovered.
+        assert!(enlarged.loc.x < base.loc.x);
+        let edge = Point::from((f64::from(enlarged.loc.x) + 0.25, f64::from(center.y)));
+        move_pointer(&mut f, edge);
+        assert!(f.niri().window_under_cursor().is_some());
         assert_eq!(render(&mut f), enlarged);
         f.niri().clock.set_unadjusted(start + Duration::from_millis(400));
+        assert_eq!(render(&mut f), enlarged);
+
+        move_pointer(&mut f, (0., 0.).into());
+        assert_eq!(render(&mut f), enlarged);
+        f.niri().clock.set_unadjusted(start + Duration::from_millis(600));
         assert_eq!(render(&mut f), base);
 
         // A preview that lands under a stationary pointer finishes opening at its hovered size.
