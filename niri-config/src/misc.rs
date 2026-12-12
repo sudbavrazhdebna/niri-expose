@@ -156,6 +156,7 @@ impl MergeWith<OverviewPart> for Overview {
 pub struct Expose {
     pub show_titles: bool,
     pub show_icons: bool,
+    pub show_focus_ring: bool,
 }
 
 impl Default for Expose {
@@ -163,6 +164,7 @@ impl Default for Expose {
         Self {
             show_titles: true,
             show_icons: true,
+            show_focus_ring: true,
         }
     }
 }
@@ -179,16 +181,13 @@ pub struct ExposePart {
     show_titles: Option<bool>,
     #[knuffel(child, unwrap(argument))]
     show_icons: Option<bool>,
+    #[knuffel(child, unwrap(argument))]
+    show_focus_ring: Option<bool>,
 }
 
 impl MergeWith<ExposePart> for Expose {
     fn merge_with(&mut self, part: &ExposePart) {
-        if let Some(show_titles) = part.show_titles {
-            self.show_titles = show_titles;
-        }
-        if let Some(show_icons) = part.show_icons {
-            self.show_icons = show_icons;
-        }
+        merge_clone!((self, part), show_titles, show_icons, show_focus_ring);
     }
 }
 

@@ -266,6 +266,8 @@ expose {
 
 Icons come from desktop entries and the system icon theme. Exposé uses a generic application icon when it cannot find the app's icon. SVG icons use librsvg when installed.
 
+`show-focus-ring` is enabled by default and shows the configured `layout.focus-ring` on the selected preview in both Exposé modes. Set it to `false` to hide the ring in Exposé.
+
 ### `xwayland-satellite`
 
 <sup>Since: 25.08</sup>

@@ -644,9 +644,23 @@ mod tests {
                 let config = do_parse(&format!(
                     "expose {{ show-titles {show_titles}; show-icons {show_icons}; }}"
                 ));
-                assert_eq!(config.expose, Expose { show_titles, show_icons });
+                assert_eq!(
+                    config.expose,
+                    Expose {
+                        show_titles,
+                        show_icons,
+                        ..Expose::default()
+                    }
+                );
             }
         }
+    }
+
+    #[test]
+    fn expose_focus_ring_can_be_disabled() {
+        let config = do_parse("expose { show-focus-ring false; }");
+        assert!(!config.expose.show_focus_ring);
+        assert!(!config.layout.focus_ring.off);
     }
 
     #[test]
@@ -1854,6 +1868,7 @@ mod tests {
             expose: Expose {
                 show_titles: true,
                 show_icons: true,
+                show_focus_ring: true,
             },
             environment: Environment(
                 [
