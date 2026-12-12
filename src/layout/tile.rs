@@ -1388,9 +1388,15 @@ impl<W: LayoutElement> Tile<W> {
             } else {
                 0.
             };
-            self.focus_ring.render(
+            let visible = if expose {
+                self.options.expose.show_focus_ring
+            } else {
+                None
+            };
+            self.focus_ring.render_with_visibility_override(
                 ctx.renderer,
                 location - Point::from((outer_border_width, outer_border_width)),
+                visible,
                 &mut |elem| push(elem.into()),
             );
         }

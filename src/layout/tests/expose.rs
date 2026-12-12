@@ -117,6 +117,62 @@ fn setup_two_outputs() -> Layout<TestWindow> {
 }
 
 #[test]
+fn expose_focus_ring_can_override_window_rules_on_both_grids() {
+    let mut config = Config::default();
+    config.expose.show_icons = false;
+    config.expose.show_titles = false;
+    let mut params = TestWindowParams::new(1);
+    let mut rules = ResolvedWindowRules::default();
+    rules.focus_ring.off = true;
+    params.rules = Some(rules);
+
+    let mut backend = crate::backend::headless::Headless::new();
+    backend.add_renderer().unwrap();
+    backend
+        .with_primary_renderer(|renderer| {
+            for all_outputs in [false, true] {
+                config.expose.show_focus_ring = None;
+                let mut layout = check_ops_with_options(
+                    Options::from_config(&config),
+                    [Op::AddOutput(1), Op::AddWindow { params: params.clone() }],
+                );
+                let output = layout.active_output().unwrap().clone();
+                if all_outputs {
+                    layout.toggle_expose_all_outputs();
+                } else {
+                    layout.open_expose();
+                }
+                Op::CompleteAnimations.apply(&mut layout);
+
+                let mut count_elements = |layout: &mut Layout<TestWindow>| {
+                    layout.update_render_elements(Some(&output));
+                    let mut count = 0;
+                    layout.render_workspaces_for_output(
+                        RenderCtx {
+                            renderer,
+                            target: crate::render_helpers::RenderTarget::Output,
+                            xray: None,
+                        },
+                        &output,
+                        true,
+                        &mut |_| count += 1,
+                    );
+                    count
+                };
+                let default_count = count_elements(&mut layout);
+                config.expose.show_focus_ring = Some(true);
+                layout.update_config(&config);
+                assert!(count_elements(&mut layout) > default_count);
+
+                config.expose.show_focus_ring = Some(false);
+                layout.update_config(&config);
+                assert_eq!(count_elements(&mut layout), default_count);
+            }
+        })
+        .unwrap();
+}
+
+#[test]
 fn expose_is_local_to_its_host_output() {
     let mut layout = setup_two_outputs();
     let host = layout.active_output().unwrap().clone();

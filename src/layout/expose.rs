@@ -927,7 +927,7 @@ impl<W: LayoutElement> Layout<W> {
                     ctx.r(),
                     Point::default(),
                     XrayPos::new(rect.loc, zoom_x),
-                    focus_ring && settings.show_focus_ring && expose.open && idx == expose.selected,
+                    focus_ring && expose.open && idx == expose.selected,
                     &mut |elem| {
                         // Tile elements were prepared at the source output's physical scale.
                         let elem = ScaleOverrideRenderElement::from_element(elem, tile.scale());

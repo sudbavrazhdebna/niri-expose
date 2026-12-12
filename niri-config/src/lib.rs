@@ -657,10 +657,13 @@ mod tests {
     }
 
     #[test]
-    fn expose_focus_ring_can_be_disabled() {
-        let config = do_parse("expose { show-focus-ring false; }");
-        assert!(!config.expose.show_focus_ring);
-        assert!(!config.layout.focus_ring.off);
+    fn expose_focus_ring_visibility_can_be_overridden() {
+        assert_eq!(do_parse("").expose.show_focus_ring, None);
+        for enabled in [false, true] {
+            let config = do_parse(&format!("expose {{ show-focus-ring {enabled}; }}"));
+            assert_eq!(config.expose.show_focus_ring, Some(enabled));
+            assert!(!config.layout.focus_ring.off);
+        }
     }
 
     #[test]
@@ -1878,7 +1881,7 @@ mod tests {
             expose: Expose {
                 show_titles: true,
                 show_icons: true,
-                show_focus_ring: true,
+                show_focus_ring: None,
                 focus_hovered_on_close: false,
             },
             environment: Environment(

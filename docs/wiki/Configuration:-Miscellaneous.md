@@ -266,7 +266,7 @@ expose {
 
 Icons come from desktop entries and the system icon theme. Exposé uses a generic application icon when it cannot find the app's icon. SVG icons use librsvg when installed.
 
-`show-focus-ring` is enabled by default and shows the configured `layout.focus-ring` on the selected preview in both Exposé modes. Set it to `false` to hide the ring in Exposé.
+`show-focus-ring` controls the ring on the selected preview in both Exposé modes. Set it to `true` to show the ring even when the layout or a window rule disables it, or set it to `false` to hide it. Omit the option to inherit the window's visibility setting. The ring uses the colors and width from `layout.focus-ring` and any matching window rules.
 
 `focus-hovered-on-close` is disabled by default. Enable it to focus the preview under the cursor when closing Exposé with its toggle, `close-expose`, or Escape. For the closing four-finger swipe, Exposé uses the preview under the cursor when the swipe starts. A right click closes the grid and keeps the current focus.
 

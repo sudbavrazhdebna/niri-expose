@@ -221,7 +221,17 @@ impl FocusRing {
         location: Point<f64, Logical>,
         push: &mut dyn FnMut(FocusRingRenderElement),
     ) {
-        if self.config.off {
+        self.render_with_visibility_override(renderer, location, None, push);
+    }
+
+    pub(super) fn render_with_visibility_override(
+        &self,
+        renderer: &mut impl NiriRenderer,
+        location: Point<f64, Logical>,
+        visible: Option<bool>,
+        push: &mut dyn FnMut(FocusRingRenderElement),
+    ) {
+        if !visible.unwrap_or(!self.config.off) {
             return;
         }
 

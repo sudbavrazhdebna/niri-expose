@@ -156,7 +156,7 @@ impl MergeWith<OverviewPart> for Overview {
 pub struct Expose {
     pub show_titles: bool,
     pub show_icons: bool,
-    pub show_focus_ring: bool,
+    pub show_focus_ring: Option<bool>,
     pub focus_hovered_on_close: bool,
 }
 
@@ -165,7 +165,7 @@ impl Default for Expose {
         Self {
             show_titles: true,
             show_icons: true,
-            show_focus_ring: true,
+            show_focus_ring: None,
             focus_hovered_on_close: false,
         }
     }
@@ -191,13 +191,8 @@ pub struct ExposePart {
 
 impl MergeWith<ExposePart> for Expose {
     fn merge_with(&mut self, part: &ExposePart) {
-        merge_clone!(
-            (self, part),
-            show_titles,
-            show_icons,
-            show_focus_ring,
-            focus_hovered_on_close,
-        );
+        merge_clone!((self, part), show_titles, show_icons, focus_hovered_on_close);
+        merge_clone_opt!((self, part), show_focus_ring);
     }
 }
 

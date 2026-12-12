@@ -2020,7 +2020,7 @@ impl<W: LayoutElement> Monitor<W> {
                     ctx.r(),
                     Point::default(),
                     XrayPos::new(geo.loc, zoom_x),
-                    focus_ring && settings.show_focus_ring && expose.open && idx == expose.selected,
+                    focus_ring && expose.open && idx == expose.selected,
                     &mut |elem| {
                         let elem = MonitorInnerRenderElement::Expose(elem);
                         let elem = RescaleRenderElement::from_element(
