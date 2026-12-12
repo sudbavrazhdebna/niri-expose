@@ -268,6 +268,15 @@ Icons come from desktop entries and the system icon theme. Exposé uses a generi
 
 `show-focus-ring` is enabled by default and shows the configured `layout.focus-ring` on the selected preview in both Exposé modes. Set it to `false` to hide the ring in Exposé.
 
+`focus-hovered-on-close` is disabled by default. Enable it to focus the preview under the cursor when closing Exposé with its toggle, `close-expose`, or Escape. For the closing four-finger swipe, Exposé uses the preview under the cursor when the swipe starts. A right click closes the grid and keeps the current focus.
+
+```kdl
+expose {
+    show-focus-ring true
+    focus-hovered-on-close true
+}
+```
+
 ### `xwayland-satellite`
 
 <sup>Since: 25.08</sup>

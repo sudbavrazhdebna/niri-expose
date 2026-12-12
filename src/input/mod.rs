@@ -18,6 +18,7 @@ use smithay::backend::input::{
     TabletToolTipState, TouchEvent,
 };
 use smithay::backend::libinput::LibinputInputBackend;
+use smithay::desktop::Window;
 use smithay::input::dnd::DnDGrab;
 use smithay::input::keyboard::{keysyms, FilterResult, Keysym, Layout, ModifiersState};
 use smithay::input::pointer::{
@@ -79,7 +80,7 @@ pub struct TabletData {
 #[derive(Debug)]
 pub(crate) enum ExposeSwipe {
     Pending { dx: f64, dy: f64 },
-    Active,
+    Active { hovered: Option<Window> },
     Ignored,
 }
 
@@ -652,7 +653,7 @@ impl State {
 
     fn handle_expose_key_action(&mut self, action: ExposeKeyAction) {
         match action {
-            ExposeKeyAction::Close => self.niri.layout.close_expose(),
+            ExposeKeyAction::Close => self.close_expose(),
             ExposeKeyAction::Confirm => {
                 if let Some(output) = self.niri.layout.active_output().cloned() {
                     self.niri.layout.confirm_expose();
@@ -673,6 +674,65 @@ impl State {
             let output = output.clone();
             self.move_cursor_to_output(&output);
         }
+    }
+
+    fn hovered_expose_window_on_close(&self, output: &Output) -> Option<Window> {
+        if !self.niri.config.borrow().expose.focus_hovered_on_close
+            || self.niri.pointer_visibility == PointerVisibility::Disabled
+            || !self.niri.layout.is_expose_open_on_output(output)
+        {
+            return None;
+        }
+        let pointer = self.niri.seat.get_pointer()?;
+        if pointer.is_grabbed() {
+            return None;
+        }
+        let under = self.niri.contents_under(pointer.current_location());
+        if under.output.as_ref() != Some(output) {
+            return None;
+        }
+        under.window.map(|(window, _)| window)
+    }
+
+    fn select_hovered_expose_window_on_close(&mut self, output: &Output) -> bool {
+        let Some(window) = self.hovered_expose_window_on_close(output) else {
+            return false;
+        };
+        self.niri.layout.select_expose_window(&window);
+        self.warp_cursor_after_expose_selection(output);
+        true
+    }
+
+    fn close_expose(&mut self) {
+        if let Some(output) = self.niri.layout.active_output().cloned() {
+            if !self.select_hovered_expose_window_on_close(&output) {
+                self.niri.layout.close_expose_on_output(&output);
+            }
+        }
+    }
+
+    fn toggle_expose(&mut self) {
+        let layout = &self.niri.layout;
+        let closing = layout.active_output().is_some_and(|output| {
+            layout.is_expose_open_on_output(output)
+                && !(layout.is_all_outputs_expose_open()
+                    && layout.all_outputs_expose_output() == Some(output))
+        });
+        if closing {
+            self.close_expose();
+        } else {
+            self.niri.layout.toggle_expose();
+        }
+    }
+
+    fn toggle_expose_all_outputs(&mut self) {
+        if self.niri.layout.is_all_outputs_expose_open() {
+            let output = self.niri.layout.all_outputs_expose_output().unwrap().clone();
+            if self.select_hovered_expose_window_on_close(&output) {
+                return;
+            }
+        }
+        self.niri.layout.toggle_expose_all_outputs();
     }
 
     /// Start repeating a key action, stopping when the callback returns false.
@@ -2385,11 +2445,11 @@ impl State {
                 self.niri.stop_cast(CastSessionId::from(session_id));
             }
             Action::ToggleExpose => {
-                self.niri.layout.toggle_expose();
+                self.toggle_expose();
                 self.niri.queue_redraw_all();
             }
             Action::ToggleExposeAllOutputs => {
-                self.niri.layout.toggle_expose_all_outputs();
+                self.toggle_expose_all_outputs();
                 self.niri.queue_redraw_all();
             }
             Action::OpenExpose => {
@@ -2397,7 +2457,7 @@ impl State {
                 self.niri.queue_redraw_all();
             }
             Action::CloseExpose => {
-                self.niri.layout.close_expose();
+                self.close_expose();
                 self.niri.queue_redraw_all();
             }
             Action::ToggleOverview => {
@@ -2559,13 +2619,13 @@ impl State {
                 if let Some(output) = output {
                     self.niri.layout.focus_output(output);
                 }
-                self.niri.layout.toggle_expose();
+                self.toggle_expose();
             }
             HotCornerAction::ExposeAllOutputs => {
                 if let Some(output) = output {
                     self.niri.layout.focus_output(output);
                 }
-                self.niri.layout.toggle_expose_all_outputs();
+                self.toggle_expose_all_outputs();
             }
         }
     }
@@ -4353,15 +4413,24 @@ impl State {
                     return;
                 }
                 dy = *total_y;
-                if dy.abs() <= total_x.abs()
-                    || !self.niri.layout.all_outputs_expose_gesture_begin(dy < 0.)
-                {
+                if dy.abs() <= total_x.abs() {
                     self.niri.expose_swipe = Some(ExposeSwipe::Ignored);
                     return;
                 }
-                self.niri.expose_swipe = Some(ExposeSwipe::Active);
+                // Closing moves the previews away from the cursor. Hit-test before that starts.
+                let hovered = self
+                    .niri
+                    .layout
+                    .all_outputs_expose_output()
+                    .filter(|_| closing)
+                    .and_then(|output| self.hovered_expose_window_on_close(output));
+                if !self.niri.layout.all_outputs_expose_gesture_begin(dy < 0.) {
+                    self.niri.expose_swipe = Some(ExposeSwipe::Ignored);
+                    return;
+                }
+                self.niri.expose_swipe = Some(ExposeSwipe::Active { hovered });
             }
-            Some(ExposeSwipe::Active) => (),
+            Some(ExposeSwipe::Active { .. }) => (),
             _ => return,
         }
 
@@ -4378,14 +4447,23 @@ impl State {
         let Some(swipe) = self.niri.expose_swipe.take() else {
             return false;
         };
-        let cancelled = cancelled || self.expose_swipe_blocked();
-        if matches!(swipe, ExposeSwipe::Active)
-            && self
+        if let ExposeSwipe::Active { hovered } = swipe {
+            let cancelled = cancelled || self.expose_swipe_blocked();
+            let output = hovered
+                .as_ref()
+                .and_then(|_| self.niri.layout.all_outputs_expose_output())
+                .cloned();
+            if self
                 .niri
                 .layout
-                .all_outputs_expose_gesture_end(timestamp, cancelled)
-        {
-            self.niri.queue_redraw_all();
+                .all_outputs_expose_gesture_end(timestamp, cancelled, hovered.as_ref())
+            {
+                if let Some(output) = output.filter(|_| !self.niri.layout.is_all_outputs_expose_open())
+                {
+                    self.warp_cursor_after_expose_selection(&output);
+                }
+                self.niri.queue_redraw_all();
+            }
         }
         true
     }
@@ -5643,7 +5721,10 @@ mod tests {
             Some(ExposeSwipe::Pending { .. })
         ));
         state.update_expose_swipe(0.25, 1.5, Duration::from_millis(100));
-        assert!(matches!(state.niri.expose_swipe, Some(ExposeSwipe::Active)));
+        assert!(matches!(
+            state.niri.expose_swipe,
+            Some(ExposeSwipe::Active { .. })
+        ));
 
         assert!(state.end_expose_swipe(Duration::from_millis(300), false));
         assert!(state.niri.layout.is_all_outputs_expose_open());

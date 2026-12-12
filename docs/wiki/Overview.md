@@ -83,12 +83,13 @@ Left and Right select windows within the current row on the active output.
 Up and Down select the window closest horizontally in the adjacent row.
 Holding an arrow key repeats navigation using the keyboard's `repeat-delay` and `repeat-rate`.
 Tab cycles through all windows; Shift+Tab cycles backwards.
-Selection updates the actual layout focus, so actions such as `close-window` affect the selected window.
-Enter confirms the selection, while Escape or a right click closes Exposé, keeping the current focus.
+Window actions such as `close-window` affect the selected preview.
+Enter confirms the selection. Escape or a right click closes Exposé, keeping the current focus by default.
+Enable [`focus-hovered-on-close`](./Configuration:-Miscellaneous.md#expose) to focus the window under the cursor when closing with Escape, a toggle, or the four-finger swipe.
 Configured keyboard and mouse bindings take precedence over these built-in controls.
 Thumbnails retain the configured border, including for fullscreen and maximized windows:
 the selected window uses its active appearance, and other windows use its inactive appearance.
-The configured focus ring is shown only on the selected window, just like in the normal layout.
+The configured focus ring is shown only on the selected preview. Use [`show-focus-ring`](./Configuration:-Miscellaneous.md#expose) to hide it in Exposé.
 
 Configure its transition independently with `animations { expose-open-close { ... } }`.
 Opening Exposé leaves the Overview, and opening the Overview leaves Exposé.

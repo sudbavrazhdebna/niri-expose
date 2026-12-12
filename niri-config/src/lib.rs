@@ -664,6 +664,16 @@ mod tests {
     }
 
     #[test]
+    fn expose_can_focus_hovered_window_on_close() {
+        assert!(!do_parse("").expose.focus_hovered_on_close);
+        assert!(
+            do_parse("expose { focus-hovered-on-close true; }")
+                .expose
+                .focus_hovered_on_close
+        );
+    }
+
+    #[test]
     fn expose_binds_and_animation_are_independent_of_overview() {
         use crate::animations::{Curve, EasingParams, Kind};
         let config = do_parse(
@@ -1869,6 +1879,7 @@ mod tests {
                 show_titles: true,
                 show_icons: true,
                 show_focus_ring: true,
+                focus_hovered_on_close: false,
             },
             environment: Environment(
                 [

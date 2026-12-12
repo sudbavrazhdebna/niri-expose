@@ -187,7 +187,7 @@ fn all_outputs_expose_geometry_follows_the_swipe_until_release() {
     assert_geometries_eq(&layout.expose_geometries_global(), &native);
     assert!(layout.all_outputs_expose_gesture_update(-120., Duration::from_secs(2)));
     let before_release = layout.expose_geometries_global();
-    assert!(layout.all_outputs_expose_gesture_end(Duration::from_secs(3), false));
+    assert!(layout.all_outputs_expose_gesture_end(Duration::from_secs(3), false, None));
     assert_geometries_eq(&layout.expose_geometries_global(), &before_release);
     Op::AdvanceAnimations { msec_delta: 1000 }.apply(&mut layout);
     assert!(layout.is_all_outputs_expose_open());
@@ -198,7 +198,7 @@ fn all_outputs_expose_geometry_follows_the_swipe_until_release() {
     assert_ne!(layout.expose_geometries_global(), open);
     assert!(layout.all_outputs_expose_gesture_update(88.25, Duration::from_millis(4100)));
     assert_geometries_eq(&layout.expose_geometries_global(), &halfway);
-    assert!(layout.all_outputs_expose_gesture_end(Duration::from_secs(5), true));
+    assert!(layout.all_outputs_expose_gesture_end(Duration::from_secs(5), true, None));
     assert_geometries_eq(&layout.expose_geometries_global(), &halfway);
     Op::AdvanceAnimations { msec_delta: 1000 }.apply(&mut layout);
     assert_geometries_eq(&layout.expose_geometries_global(), &open);
@@ -206,12 +206,41 @@ fn all_outputs_expose_geometry_follows_the_swipe_until_release() {
     assert!(layout.all_outputs_expose_gesture_begin(false));
     assert!(layout.all_outputs_expose_gesture_update(120., Duration::from_secs(6)));
     let before_release = layout.expose_geometries_global();
-    assert!(layout.all_outputs_expose_gesture_end(Duration::from_secs(7), false));
+    assert!(layout.all_outputs_expose_gesture_end(Duration::from_secs(7), false, None));
     assert!(!layout.is_all_outputs_expose_open());
     assert_geometries_eq(&layout.expose_geometries_global(), &before_release);
     Op::AdvanceAnimations { msec_delta: 1000 }.apply(&mut layout);
     assert!(layout.all_outputs_expose_output().is_none());
     layout.verify_invariants();
+}
+
+#[test]
+fn closing_expose_swipe_confirms_hover_only_when_completed() {
+    let mut layout = setup_two_outputs();
+    let mut config = Config::default();
+    config.expose.focus_hovered_on_close = true;
+    layout.update_config(&config);
+    layout.toggle_expose_all_outputs();
+    Op::CompleteAnimations.apply(&mut layout);
+    let selected = *layout.focus().unwrap().id();
+    let hovered = layout
+        .windows()
+        .map(|(_, win)| *win.id())
+        .find(|id| *id != selected)
+        .unwrap();
+
+    assert!(layout.all_outputs_expose_gesture_begin(false));
+    assert!(layout.all_outputs_expose_gesture_update(120., Duration::ZERO));
+    assert!(layout.all_outputs_expose_gesture_end(Duration::from_secs(1), true, Some(&hovered)));
+    assert!(layout.is_all_outputs_expose_open());
+    assert_eq!(*layout.focus().unwrap().id(), selected);
+    Op::CompleteAnimations.apply(&mut layout);
+
+    assert!(layout.all_outputs_expose_gesture_begin(false));
+    assert!(layout.all_outputs_expose_gesture_update(120., Duration::from_secs(2)));
+    assert!(layout.all_outputs_expose_gesture_end(Duration::from_secs(3), false, Some(&hovered)));
+    assert!(!layout.is_all_outputs_expose_open());
+    assert_eq!(*layout.focus().unwrap().id(), hovered);
 }
 
 #[test]
@@ -223,7 +252,7 @@ fn cancelling_an_expose_swipe_restores_overview() {
 
     assert!(layout.all_outputs_expose_gesture_begin(true));
     assert!(layout.all_outputs_expose_gesture_update(-100., Duration::ZERO));
-    assert!(layout.all_outputs_expose_gesture_end(Duration::from_millis(200), true));
+    assert!(layout.all_outputs_expose_gesture_end(Duration::from_millis(200), true, None));
     Op::AdvanceAnimations { msec_delta: 1000 }.apply(&mut layout);
     assert!(layout.all_outputs_expose_output().is_none());
     assert!(layout.is_overview_open());
@@ -417,7 +446,7 @@ fn floating_actions_ignore_closed_expose_selection_during_swipe() {
         .unwrap();
     assert!(!workspace.is_floating(&1));
 
-    assert!(layout.all_outputs_expose_gesture_end(Duration::from_millis(100), false));
+    assert!(layout.all_outputs_expose_gesture_end(Duration::from_millis(100), false, None));
     layout.update_render_elements(None);
     assert_eq!(layout.focus().unwrap().id(), &1);
     layout.toggle_window_floating(None);

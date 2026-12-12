@@ -157,6 +157,7 @@ pub struct Expose {
     pub show_titles: bool,
     pub show_icons: bool,
     pub show_focus_ring: bool,
+    pub focus_hovered_on_close: bool,
 }
 
 impl Default for Expose {
@@ -165,6 +166,7 @@ impl Default for Expose {
             show_titles: true,
             show_icons: true,
             show_focus_ring: true,
+            focus_hovered_on_close: false,
         }
     }
 }
@@ -183,11 +185,19 @@ pub struct ExposePart {
     show_icons: Option<bool>,
     #[knuffel(child, unwrap(argument))]
     show_focus_ring: Option<bool>,
+    #[knuffel(child, unwrap(argument))]
+    focus_hovered_on_close: Option<bool>,
 }
 
 impl MergeWith<ExposePart> for Expose {
     fn merge_with(&mut self, part: &ExposePart) {
-        merge_clone!((self, part), show_titles, show_icons, show_focus_ring);
+        merge_clone!(
+            (self, part),
+            show_titles,
+            show_icons,
+            show_focus_ring,
+            focus_hovered_on_close,
+        );
     }
 }
 

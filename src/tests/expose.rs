@@ -495,6 +495,53 @@ fn confirming_all_outputs_expose_moves_the_pointer_across_outputs() {
 }
 
 #[test]
+fn closing_expose_can_focus_the_hovered_preview() {
+    for (all_outputs, toggle) in [
+        (false, Action::ToggleExpose),
+        (true, Action::ToggleExposeAllOutputs),
+    ] {
+        for enabled in [false, true] {
+            for close in [toggle.clone(), Action::CloseExpose] {
+                let mut config = Config::default();
+                config.expose.focus_hovered_on_close = enabled;
+                let mut f = Fixture::with_config(config);
+                f.add_output(1, (1280, 720));
+                if all_outputs {
+                    f.add_output(2, (1280, 720));
+                    f.niri_focus_output(2);
+                }
+                let client = f.add_client();
+                create_window(&mut f, client);
+                let first = f.niri().layout.focus().unwrap().window.clone();
+                if all_outputs {
+                    f.niri_focus_output(1);
+                } else {
+                    f.niri().layout.switch_workspace(1);
+                }
+                create_window(&mut f, client);
+                let second = f.niri().layout.focus().unwrap().window.clone();
+
+                f.niri_state().do_action(toggle.clone(), false);
+                f.niri_complete_animations();
+                // Center of the first of two 100x100 previews with a 16 px gap.
+                f.niri_state().move_cursor((582., 345.).into());
+                assert_eq!(f.niri().window_under_cursor().unwrap().window, first);
+                assert_eq!(f.niri().layout.focus().unwrap().window, second);
+
+                f.niri_state().do_action(close, false);
+                assert!(!f.niri().layout.is_expose_open());
+                assert_eq!(
+                    f.niri().layout.focus().unwrap().window,
+                    if enabled { first } else { second }
+                );
+                let expected_output = f.niri_output(if all_outputs && enabled { 2 } else { 1 });
+                assert_eq!(f.niri().output_under_cursor(), Some(expected_output));
+            }
+        }
+    }
+}
+
+#[test]
 fn right_click_closes_expose_on_the_output_under_the_cursor() {
     let mut f = Fixture::new();
     f.add_output(1, (1280, 720));

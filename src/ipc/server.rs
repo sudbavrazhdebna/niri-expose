@@ -1115,7 +1115,7 @@ mod tests {
         assert_eq!(expose_events(&mut fixture, &mut client), [vec![output.name()]]);
 
         let layout = &mut fixture.niri().layout;
-        assert!(layout.all_outputs_expose_gesture_end(Duration::from_millis(100), true));
+        assert!(layout.all_outputs_expose_gesture_end(Duration::from_millis(100), true, None));
         assert!(layout.is_overview_open());
         assert_eq!(
             expose_events(&mut fixture, &mut client),

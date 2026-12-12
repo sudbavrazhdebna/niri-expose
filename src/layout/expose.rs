@@ -458,10 +458,12 @@ impl<W: LayoutElement> Layout<W> {
         &mut self,
         timestamp: Duration,
         cancelled: bool,
+        hovered: Option<&W::Id>,
     ) -> bool {
         let Some(expose) = self.all_outputs_expose.as_mut() else {
             return false;
         };
+        let hovered = hovered.filter(|window| expose.contains_window(window));
         let progress = expose.progress.value();
         let ExposeProgress::Gesture(gesture) = &mut expose.progress else {
             return false;
@@ -473,6 +475,12 @@ impl<W: LayoutElement> Layout<W> {
         } else {
             projected >= 0.5
         };
+        if !open && gesture.was_open && self.options.expose.focus_hovered_on_close {
+            if let Some(window) = hovered {
+                self.select_expose_window(window);
+                return true;
+            }
+        }
         if !open && gesture.was_open && gesture.start < 1. {
             // An interrupted opening or relayout may have started from thumbnail positions.
             self.close_all_outputs_expose();
