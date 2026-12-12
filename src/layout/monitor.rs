@@ -1198,6 +1198,17 @@ impl<W: LayoutElement> Monitor<W> {
         expose.windows.get(expose.selected).map(|window| &window.id)
     }
 
+    pub(super) fn set_expose_selection(&mut self, window: &W::Id) -> bool {
+        let Some(expose) = self.expose.as_mut().filter(|expose| expose.open) else {
+            return false;
+        };
+        let Some(idx) = expose.windows.iter().position(|preview| &preview.id == window) else {
+            return false;
+        };
+        expose.selected = idx;
+        true
+    }
+
     pub(super) fn cycle_expose(&mut self, forward: bool) {
         let Some(expose) = self.expose.as_mut().filter(|expose| expose.open) else {
             return;

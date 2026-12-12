@@ -716,6 +716,30 @@ fn external_focus_changes_do_not_replace_the_expose_selection() {
 }
 
 #[test]
+fn expose_selection_follows_layout_focus_after_a_focus_action() {
+    for all_outputs in [false, true] {
+        let mut layout = setup_two_outputs();
+        let host = layout.active_output().unwrap().clone();
+        if all_outputs {
+            layout.toggle_expose_all_outputs();
+        } else {
+            layout.open_expose();
+        }
+
+        layout.activate_window(&1);
+        layout.sync_expose_selection(&host);
+        assert_eq!(*layout.focus().unwrap().id(), 1);
+        assert!(layout.is_expose_open_on_output(&host));
+
+        layout.activate_window(&3);
+        layout.sync_expose_selection(&host);
+        assert_eq!(*layout.focus().unwrap().id(), 3);
+        assert!(!layout.is_expose_open());
+        layout.verify_invariants();
+    }
+}
+
+#[test]
 fn arrow_selection_changes_expose_target_without_changing_real_focus() {
     let mut layout = setup();
     layout.activate_window(&1);

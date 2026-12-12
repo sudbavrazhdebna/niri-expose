@@ -1103,6 +1103,10 @@ impl State {
 
         self.niri.layout.activate_window(window);
 
+        if let Some(output) = &active_output {
+            self.sync_expose_with_layout_focus(output);
+        }
+
         let new_active = self.niri.layout.active_output().cloned();
         if new_active != active_output {
             if !self.maybe_warp_cursor_to_focus_centered() {
@@ -1113,6 +1117,32 @@ impl State {
         }
 
         // FIXME: granular
+        self.niri.queue_redraw_all();
+    }
+
+    pub(crate) fn sync_expose_with_layout_focus(&mut self, previous_output: &Output) {
+        if !self.niri.layout.is_expose_open_on_output(previous_output) {
+            return;
+        }
+
+        self.niri.layout.sync_expose_selection(previous_output);
+        if self
+            .niri
+            .layout
+            .active_output()
+            .is_some_and(|output| self.niri.layout.is_expose_open_on_output(output))
+        {
+            // Exposé retains the keyboard focus, so record the new active window for MRU here.
+            self.niri.mru_apply_keyboard_commit();
+            if let Some(window) = self
+                .niri
+                .layout
+                .active_workspace_mut()
+                .and_then(Workspace::active_window_mut)
+            {
+                window.set_focus_timestamp(get_monotonic_time());
+            }
+        }
         self.niri.queue_redraw_all();
     }
 

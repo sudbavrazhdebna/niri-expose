@@ -2338,31 +2338,17 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn focus_with_output(&self) -> Option<(&W, &Output)> {
-        if let Some(selected) = self
-            .all_outputs_expose
-            .as_ref()
-            .filter(|expose| expose.open)
-            .and_then(|expose| expose.selected_window())
-        {
+        if let Some(selected) = self.expose_target() {
             return self.windows().find_map(|(mon, window)| {
                 let mon = mon?;
                 (window.id() == selected).then_some((window, &mon.output))
             });
         }
-        if let Some((output, selected)) = self.monitors().find_map(|mon| {
-            mon.selected_expose_window()
-                .map(|selected| (&mon.output, selected))
-        }) {
-            return self
-                .windows_for_output(output)
-                .find(|window| window.id() == selected)
-                .map(|window| (window, output));
-        }
 
         self.focus_with_output_raw()
     }
 
-    fn focus_with_output_raw(&self) -> Option<(&W, &Output)> {
+    pub(crate) fn focus_with_output_raw(&self) -> Option<(&W, &Output)> {
         if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
             return Some((move_.tile.window(), &move_.output));
         }

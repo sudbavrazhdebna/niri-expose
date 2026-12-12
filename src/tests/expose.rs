@@ -316,6 +316,79 @@ fn close_action_targets_the_expose_selection() {
 }
 
 #[test]
+fn keyboard_shortcuts_target_the_newly_focused_window_in_expose() {
+    for (all_outputs, alt_tab, other_output) in [
+        (false, false, false),
+        (false, true, false),
+        (false, true, true),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let config = Config::parse_mem(
+            "
+            binds {
+                Super+Left { focus-column-left; }
+                Super+Q { close-window; }
+            }
+            ",
+        )
+        .unwrap();
+        let mut f = Fixture::with_config(config);
+        f.add_output(1, (1280, 720));
+        f.add_output(2, (1280, 720));
+        let id = f.add_client();
+        let target_output = if other_output { 2 } else { 1 };
+        f.niri_focus_output(target_output);
+        let first = create_window(&mut f, id);
+        f.niri_focus_output(1);
+        let second = create_window(&mut f, id);
+
+        if all_outputs {
+            f.niri().layout.toggle_expose_all_outputs();
+        } else {
+            f.niri().layout.open_expose();
+        }
+        f.double_roundtrip(id);
+
+        let chord = |f: &mut Fixture, modifier, key| {
+            for (code, state) in [
+                (modifier, KeyState::Pressed),
+                (key, KeyState::Pressed),
+                (key, KeyState::Released),
+                (modifier, KeyState::Released),
+            ] {
+                f.niri_state().on_keyboard(
+                    Keycode::from(code + 8u32),
+                    state,
+                    InputTime::now(),
+                    &mut false,
+                );
+            }
+        };
+        if alt_tab {
+            chord(&mut f, 56, 15); // Alt+Tab
+            if !other_output {
+                // Alt+Tab continues to toggle between the two windows inside Exposé.
+                let first_id = f.niri().layout.focus().unwrap().id();
+                chord(&mut f, 56, 15);
+                assert_ne!(f.niri().layout.focus().unwrap().id(), first_id);
+                chord(&mut f, 56, 15);
+                assert_eq!(f.niri().layout.focus().unwrap().id(), first_id);
+            }
+        } else {
+            chord(&mut f, 125, 105); // Super+Left
+        }
+        chord(&mut f, 125, 16); // Super+Q
+        f.double_roundtrip(id);
+
+        assert!(f.client(id).window(&first).close_requested);
+        assert!(!f.client(id).window(&second).close_requested);
+        assert_eq!(f.niri().layout.is_expose_open(), !other_output);
+    }
+}
+
+#[test]
 fn closing_expose_restores_keyboard_focus_before_the_animation_finishes() {
     for all_outputs in [false, true] {
         let mut f = Fixture::new();

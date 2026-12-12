@@ -550,7 +550,12 @@ impl<W: LayoutElement> Layout<W> {
             self.options.expose.captions_enabled(),
         );
         let mut caption_from = 0.;
-        let selected = self.focus().map(|focused| focused.id().clone());
+        let selected = self
+            .all_outputs_expose
+            .as_ref()
+            .filter(|expose| expose.open && expose.output == output)
+            .and_then(|expose| expose.selected_window().cloned())
+            .or_else(|| self.focus().map(|focused| focused.id().clone()));
         if let Some(previous) = &mut self.all_outputs_expose {
             let offset = (previous.output.current_location() - output.current_location()).to_f64();
             let progress = previous.progress.value();
@@ -638,6 +643,38 @@ impl<W: LayoutElement> Layout<W> {
         let targets: Vec<_> = expose.windows.iter().map(|window| window.target).collect();
         if let Some(idx) = neighbor(&targets, expose.selected, direction) {
             expose.selected = idx;
+        }
+    }
+
+    /// Keep the Exposé selection in step with a focus change initiated by a compositor action.
+    pub(crate) fn sync_expose_selection(&mut self, previous_output: &Output) {
+        let output = self.active_output().cloned();
+        if output.as_ref() != Some(previous_output) {
+            self.close_expose_on_output(previous_output);
+        }
+        let Some(output) = output.filter(|output| self.is_expose_open_on_output(output)) else {
+            return;
+        };
+        let window = self
+            .focus_with_output_raw()
+            .map(|(win, _)| win.id().clone());
+        let updated = window.is_some_and(|window| {
+            if let Some(expose) = self
+                .all_outputs_expose
+                .as_mut()
+                .filter(|expose| expose.open && expose.output == output)
+            {
+                if let Some(idx) = expose.windows.iter().position(|preview| preview.id == window) {
+                    expose.selected = idx;
+                    return true;
+                }
+                return false;
+            }
+            self.monitor_for_output_mut(&output)
+                .is_some_and(|mon| mon.set_expose_selection(&window))
+        });
+        if !updated {
+            self.close_expose_on_output(&output);
         }
     }
 

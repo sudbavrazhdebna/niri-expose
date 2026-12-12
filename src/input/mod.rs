@@ -774,6 +774,21 @@ impl State {
             touch.cancel(self);
         }
 
+        // The layout can change focus while Exposé keeps its own selection.
+        let expose_focus = self
+            .niri
+            .layout
+            .active_output()
+            .filter(|output| self.niri.layout.is_expose_open_on_output(output))
+            .map(|output| {
+                let window = self
+                    .niri
+                    .layout
+                    .focus_with_output_raw()
+                    .map(|(win, _)| win.id());
+                (output.clone(), window)
+            });
+
         match action {
             Action::Quit(skip_confirmation) => {
                 if !skip_confirmation && self.niri.exit_confirm_dialog.show() {
@@ -967,6 +982,7 @@ impl State {
                 if let Some(window) = window {
                     self.focus_window(&window);
                 }
+                return;
             }
             Action::FocusWindowInColumn(index) => {
                 self.niri.layout.focus_window_in_column(index);
@@ -976,7 +992,11 @@ impl State {
                 self.niri.queue_redraw_all();
             }
             Action::FocusWindowPrevious => {
-                let current = self.niri.layout.focus().map(|win| win.id());
+                let current = self
+                    .niri
+                    .layout
+                    .focus_with_output_raw()
+                    .map(|(win, _)| win.id());
                 if let Some(window) = self
                     .niri
                     .layout
@@ -991,6 +1011,7 @@ impl State {
 
                     self.focus_window(&window);
                 }
+                return;
             }
             Action::SwitchLayout(action) => {
                 let keyboard = &self.niri.seat.get_keyboard().unwrap();
@@ -2434,6 +2455,7 @@ impl State {
             }
             Action::MruConfirm => {
                 self.confirm_mru();
+                return;
             }
             Action::MruCancel => {
                 self.niri.cancel_mru();
@@ -2470,7 +2492,7 @@ impl State {
                             // first one) is already focused. If nothing is focused, keep the first
                             // window (which is logically the "previously selected" one).
                             let keep_first = direction == MruDirection::Forward
-                                && self.niri.layout.focus().is_none();
+                                && self.niri.layout.focus_with_output_raw().is_none();
                             if !keep_first {
                                 self.niri.window_mru_ui.advance(direction, None);
                             }
@@ -2515,6 +2537,17 @@ impl State {
                     self.niri.window_mru_ui.cycle_scope();
                     self.niri.queue_redraw_mru_output();
                 }
+            }
+        }
+
+        if let Some((output, previous_window)) = expose_focus {
+            let window = self
+                .niri
+                .layout
+                .focus_with_output_raw()
+                .map(|(win, _)| win.id());
+            if self.niri.layout.active_output() != Some(&output) || window != previous_window {
+                self.sync_expose_with_layout_focus(&output);
             }
         }
     }
