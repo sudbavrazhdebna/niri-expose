@@ -28,6 +28,7 @@ const CAPTION_GAP: f64 = 6.;
 pub(super) const WINDOW_GAP: f64 = 16.;
 const MAX_THUMBNAIL_SCALE: f64 = 1.;
 const SINGLETON_ROW_PENALTY: f64 = 0.125;
+const MIXED_PAIR_MIN_SCALE_RATIO: f64 = 0.85;
 const HOVER_SCALE: f64 = 0.02;
 const HOVER_DURATION_MS: u64 = 180;
 const EXPOSE_GESTURE_MOVEMENT: f64 = 180.;
@@ -1228,8 +1229,54 @@ impl Arrangement {
     }
 }
 
+fn mixed_pair_rows(
+    sizes: &[Size<f64, Logical>],
+    available: Size<f64, Logical>,
+    gap: f64,
+    caption_space: f64,
+) -> Option<Arrangement> {
+    let &[first, _, last] = sizes else {
+        return None;
+    };
+    let mut by_area = [0, 1, 2];
+    let window_area = |idx: usize| sizes[idx].w * sizes[idx].h;
+    by_area.sort_by(|&a, &b| window_area(a).total_cmp(&window_area(b)));
+    let [small, medium, large] = by_area;
+    if window_area(medium) < 2. * window_area(small)
+        || window_area(large) > 2. * window_area(medium)
+    {
+        return None;
+    }
+
+    // Try leaving either large window on its own row. Prefer keeping opening order
+    // when the layouts fit at the same scale.
+    let outer_pair = [first, last];
+    [
+        (0, [&sizes[..1], &sizes[1..]]),
+        (2, [&sizes[..2], &sizes[2..]]),
+        (1, [&outer_pair[..], &sizes[1..2]]),
+    ]
+    .into_iter()
+    .filter(|(single, _)| *single != small)
+    .map(|(single, rows)| {
+        let scale = scale_for_rows(&rows, available, gap, caption_space);
+        (single, rows, scale)
+    })
+    .filter(|(_, _, scale)| *scale > 0.)
+    .min_by(|(_, _, a), (_, _, b)| b.total_cmp(a))
+    .map(|(single, rows, scale)| {
+        let mut arrangement = Arrangement::rows(&rows, scale, gap, caption_space);
+        if single == 1 {
+            // Return targets in opening order even when the first and last windows share a row.
+            arrangement.rects.swap(1, 2);
+        }
+        arrangement
+    })
+}
+
 /// Compare ordered rows and small side groups at a common scale capped at native size.
-/// Allow a small scale tradeoff below that cap for a more compact arrangement.
+/// Allow a scale tradeoff below that cap for a more compact arrangement or to pair
+/// a small window with one of two similarly sized large windows.
 pub(super) fn arrange(
     sizes: &[Size<f64, Logical>],
     area: Rectangle<f64, Logical>,
@@ -1371,23 +1418,31 @@ pub(super) fn arrange(
         }
     }
 
+    let mixed_pair = mixed_pair_rows(&sizes, available, gap, caption_space);
     let max_scale = candidates
         .iter()
+        .chain(&mixed_pair)
         .map(|candidate| candidate.scale)
         .fold(row_scale, f64::max);
-    let min_scale = if max_scale == MAX_THUMBNAIL_SCALE {
-        max_scale
-    } else {
-        max_scale * 0.95
+    let min_scale = |ratio| {
+        if max_scale == MAX_THUMBNAIL_SCALE {
+            max_scale
+        } else {
+            max_scale * ratio
+        }
     };
-    let mut best = candidates
-        .into_iter()
-        .filter(|candidate| candidate.scale >= min_scale)
-        .min_by(|a, b| {
-            a.penalty(available, caption_space)
-                .total_cmp(&b.penalty(available, caption_space))
-        })
-        .unwrap();
+    let mut best = mixed_pair
+        .filter(|candidate| candidate.scale >= min_scale(MIXED_PAIR_MIN_SCALE_RATIO))
+        .unwrap_or_else(|| {
+            candidates
+                .into_iter()
+                .filter(|candidate| candidate.scale >= min_scale(0.95))
+                .min_by(|a, b| {
+                    a.penalty(available, caption_space)
+                        .total_cmp(&b.penalty(available, caption_space))
+                })
+                .unwrap()
+        });
     let offset =
         area.loc + Point::from((gap, gap)) + (available - best.size).to_point().downscale(2.);
     for rect in &mut best.rects {
@@ -1491,6 +1546,64 @@ mod tests {
         assert_eq!(neighbor(&rects, 1, ExposeDirection::Right), Some(2));
         assert_eq!(neighbor(&rects, 2, ExposeDirection::Down), Some(0));
         assert_eq!(neighbor(&rects, 0, ExposeDirection::Up), Some(2));
+    }
+
+    #[test]
+    fn small_window_shares_a_row_with_one_of_two_nearly_full_size_windows() {
+        use ExposeDirection::*;
+
+        for area_size in [(1280., 720.), (1920., 1080.), (3440., 1440.)] {
+            let area = Rectangle::from_size(area_size.into());
+            let wide = area.size.upscale(0.99);
+            let small = area.size.upscale(0.2);
+            for small_idx in 0..3 {
+                let mut sizes = [wide; 3];
+                sizes[small_idx] = small;
+                for captions_enabled in [false, true] {
+                    let rects = arrange(&sizes, area, WINDOW_GAP, captions_enabled);
+                    let small_rect = rects[small_idx];
+                    let (paired_idx, paired_rect) = rects
+                        .iter()
+                        .enumerate()
+                        .find(|&(idx, rect)| idx != small_idx && rect.loc.y == small_rect.loc.y)
+                        .expect("the small window should share a row with a large window");
+                    let lone_idx = 3 - small_idx - paired_idx;
+                    let lone_rect = rects[lone_idx];
+                    assert_ne!(lone_rect.loc.y, paired_rect.loc.y);
+                    let toward_pair = if small_idx < paired_idx {
+                        Right
+                    } else {
+                        Left
+                    };
+                    assert_eq!(neighbor(&rects, small_idx, toward_pair), Some(paired_idx));
+                    let toward_lone = if small_rect.loc.y < lone_rect.loc.y {
+                        Down
+                    } else {
+                        Up
+                    };
+                    assert_eq!(neighbor(&rects, small_idx, toward_lone), Some(lone_idx));
+                    let scale = paired_rect.size.w / wide.w;
+                    for (rect, size) in rects.iter().zip(sizes) {
+                        assert!((rect.size.w - size.w * scale).abs() < 1e-9);
+                        assert!((rect.size.h - size.h * scale).abs() < 1e-9);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mixing_a_pair_across_opening_order_preserves_window_identity() {
+        let area = Rectangle::from_size((1280., 720.).into());
+        let sizes = [(400., 130.).into(), (3000., 700.).into(), (1700., 760.).into()];
+        let rects = arrange(&sizes, area, WINDOW_GAP, true);
+        assert_eq!(rects[0].loc.y, rects[2].loc.y);
+        assert_ne!(rects[0].loc.y, rects[1].loc.y);
+        let scale = rects[1].size.w / sizes[1].w;
+        for (rect, size) in rects.iter().zip(sizes) {
+            assert!((rect.size.w - size.w * scale).abs() < 1e-9);
+            assert!((rect.size.h - size.h * scale).abs() < 1e-9);
+        }
     }
 
     #[test]
