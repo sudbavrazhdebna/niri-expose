@@ -553,12 +553,19 @@ impl<W: LayoutElement> Layout<W> {
             self.options.expose.captions_enabled(),
         );
         let mut caption_from = 0.;
+        let window_index = |id: &W::Id| windows.iter().position(|window| &window.id == id);
         let selected = self
             .all_outputs_expose
             .as_ref()
             .filter(|expose| expose.open && expose.output == output)
-            .and_then(|expose| expose.selected_window().cloned())
-            .or_else(|| self.focus().map(|focused| focused.id().clone()));
+            .and_then(|expose| expose.selected_window())
+            .and_then(window_index)
+            .or_else(|| self.focus().and_then(|focused| window_index(focused.id())))
+            .or_else(|| {
+                self.focus_with_output_raw()
+                    .and_then(|(focused, _)| window_index(focused.id()))
+            })
+            .unwrap_or(0);
         if let Some(previous) = &mut self.all_outputs_expose {
             let offset = (previous.output.current_location() - output.current_location()).to_f64();
             let progress = previous.progress.value();
@@ -576,9 +583,6 @@ impl<W: LayoutElement> Layout<W> {
         for (window, target) in windows.iter_mut().zip(targets) {
             window.target = target;
         }
-        let selected = selected
-            .and_then(|id| windows.iter().position(|window| window.id == id))
-            .unwrap_or(0);
         self.all_outputs_expose = Some(AllOutputsExpose {
             output,
             open: true,

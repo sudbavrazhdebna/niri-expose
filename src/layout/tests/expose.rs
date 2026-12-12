@@ -430,6 +430,38 @@ fn floating_actions_ignore_closed_expose_selection_during_swipe() {
 }
 
 #[test]
+fn closing_expose_selection_follows_layout_focus() {
+    for all_outputs in [false, true] {
+        let mut layout = check_ops([
+            Op::AddOutput(1),
+            Op::AddWindow {
+                params: TestWindowParams::new(1),
+            },
+            Op::AddWindow {
+                params: TestWindowParams::new(2),
+            },
+            Op::AddWindow {
+                params: TestWindowParams::new(3),
+            },
+        ]);
+        if all_outputs {
+            layout.toggle_expose_all_outputs();
+        } else {
+            layout.open_expose();
+        }
+
+        for id in [3, 2, 1] {
+            assert_eq!(layout.focus_with_output_raw().unwrap().0.id(), &id);
+            assert_eq!(layout.focus().unwrap().id(), &id, "all_outputs={all_outputs}");
+            Op::CloseWindow(id).apply(&mut layout);
+            layout.update_render_elements(None);
+            assert!(layout.is_expose_open());
+        }
+        assert!(layout.focus().is_none());
+    }
+}
+
+#[test]
 fn all_outputs_grid_updates_after_windows_and_outputs_change() {
     let mut layout = setup_two_outputs();
     let host = layout.active_output().unwrap().clone();

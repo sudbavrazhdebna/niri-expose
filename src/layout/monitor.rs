@@ -1079,10 +1079,7 @@ impl<W: LayoutElement> Monitor<W> {
 
     pub(super) fn open_expose(&mut self) {
         let zoom = self.overview_zoom();
-        let selected_id = self
-            .selected_expose_window()
-            .cloned()
-            .or_else(|| self.active_window().map(|win| win.id().clone()));
+        let selected_id = self.selected_expose_window().cloned();
         let mut windows: Vec<_> = self
             .workspaces_with_render_geo_cull(false)
             .flat_map(|(ws, geo)| {
@@ -1135,8 +1132,11 @@ impl<W: LayoutElement> Monitor<W> {
                 window
             })
             .collect();
+        let window_index = |id: &W::Id| windows.iter().position(|window| &window.id == id);
         let selected = selected_id
-            .and_then(|id| windows.iter().position(|window| window.id == id))
+            .as_ref()
+            .and_then(window_index)
+            .or_else(|| self.active_window().and_then(|window| window_index(window.id())))
             .unwrap_or(0);
         self.expose = Some(Expose {
             open: true,
