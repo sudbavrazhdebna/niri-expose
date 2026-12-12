@@ -3310,11 +3310,8 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         let workspace = if let Some(window) = window {
-            Some(
-                self.workspaces_mut()
-                    .find(|ws| ws.has_window(window))
-                    .unwrap(),
-            )
+            // The selected thumbnail may outlive its window until the next Exposé relayout.
+            self.workspaces_mut().find(|ws| ws.has_window(window))
         } else {
             self.active_workspace_mut()
         };
@@ -3342,11 +3339,7 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         let workspace = if let Some(window) = window {
-            Some(
-                self.workspaces_mut()
-                    .find(|ws| ws.has_window(window))
-                    .unwrap(),
-            )
+            self.workspaces_mut().find(|ws| ws.has_window(window))
         } else {
             self.active_workspace_mut()
         };

@@ -401,6 +401,35 @@ fn all_outputs_actions_apply_to_selection_without_changing_real_focus() {
 }
 
 #[test]
+fn floating_actions_ignore_closed_expose_selection_during_swipe() {
+    let mut layout = setup();
+    assert!(layout.all_outputs_expose_gesture_begin(true));
+    assert!(layout.all_outputs_expose_gesture_update(-120., Duration::ZERO));
+    assert_eq!(layout.focus().unwrap().id(), &2);
+
+    Op::CloseWindow(2).apply(&mut layout);
+    layout.update_render_elements(None);
+    layout.toggle_window_floating(None);
+    layout.set_window_floating(None, true);
+    let (_, _, workspace) = layout
+        .workspaces()
+        .find(|(_, _, ws)| ws.has_window(&1))
+        .unwrap();
+    assert!(!workspace.is_floating(&1));
+
+    assert!(layout.all_outputs_expose_gesture_end(Duration::from_millis(100), false));
+    layout.update_render_elements(None);
+    assert_eq!(layout.focus().unwrap().id(), &1);
+    layout.toggle_window_floating(None);
+    let (_, _, workspace) = layout
+        .workspaces()
+        .find(|(_, _, ws)| ws.has_window(&1))
+        .unwrap();
+    assert!(workspace.is_floating(&1));
+    layout.verify_invariants();
+}
+
+#[test]
 fn all_outputs_grid_updates_after_windows_and_outputs_change() {
     let mut layout = setup_two_outputs();
     let host = layout.active_output().unwrap().clone();
