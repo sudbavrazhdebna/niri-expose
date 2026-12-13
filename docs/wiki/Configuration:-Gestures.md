@@ -9,6 +9,8 @@ Here's a quick glance at the available settings along with their default values.
 
 ```kdl
 gestures {
+    four-finger-swipe "expose"
+
     dnd-edge-view-scroll {
         trigger-width 30
         delay-ms 100
@@ -32,6 +34,20 @@ gestures {
     // Disabled unless these blocks are present.
     // hot-corners-expose { top-right; }
     // hot-corners-expose-all-outputs { bottom-right; }
+}
+```
+
+### `four-finger-swipe`
+
+Choose what a vertical four-finger swipe on the touchpad controls.
+
+- `"expose"` opens and closes Exposé for all outputs. This is the default.
+- `"overview"` restores the standard Niri Overview gesture.
+- `"off"` disables Niri's four-finger swipe handling and lets the swipe reach clients.
+
+```kdl
+gestures {
+    four-finger-swipe "overview"
 }
 ```
 

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use calloop::timer::{TimeoutAction, Timer};
 use input::event::gesture::GestureEventCoordinates as _;
+use niri_config::gestures::FourFingerSwipeAction;
 use niri_config::{
     Action, Bind, Binds, Config, Key, ModKey, Modifiers, MruDirection, SwitchBinds, Trigger,
 };
@@ -78,9 +79,10 @@ pub struct TabletData {
 }
 
 #[derive(Debug)]
-pub(crate) enum ExposeSwipe {
-    Pending { dx: f64, dy: f64 },
-    Active { hovered: Option<Window> },
+pub(crate) enum FourFingerSwipe {
+    ExposePending { dx: f64, dy: f64 },
+    ExposeActive { hovered: Option<Window> },
+    Overview,
     Ignored,
 }
 
@@ -4204,9 +4206,7 @@ impl State {
 
             // We handled this event.
             return;
-        } else if event.fingers() == 4 {
-            self.niri.expose_swipe = Some(ExposeSwipe::Pending { dx: 0., dy: 0. });
-
+        } else if event.fingers() == 4 && self.begin_four_finger_swipe() {
             // We handled this event.
             return;
         }
@@ -4244,9 +4244,8 @@ impl State {
             delta_y = libinput_event.dy_unaccelerated();
         }
 
-        if self.niri.expose_swipe.is_some() {
-            let timestamp = Duration::from_micros(event.time().micros());
-            self.update_expose_swipe(delta_x, delta_y, timestamp);
+        let timestamp = Duration::from_micros(event.time().micros());
+        if self.update_four_finger_swipe(delta_x, delta_y, timestamp) {
             return;
         }
 
@@ -4297,7 +4296,6 @@ impl State {
             }
         }
 
-        let timestamp = Duration::from_micros(event.time().micros());
         let mut handled = false;
         let res = self
             .niri
@@ -4343,7 +4341,7 @@ impl State {
 
     fn on_gesture_swipe_end<I: InputBackend>(&mut self, event: I::GestureSwipeEndEvent) {
         let timestamp = Duration::from_micros(event.time().micros());
-        if self.end_expose_swipe(timestamp, event.cancelled()) {
+        if self.end_four_finger_swipe(timestamp, event.cancelled()) {
             return;
         }
 
@@ -4384,6 +4382,37 @@ impl State {
         );
     }
 
+    fn begin_four_finger_swipe(&mut self) -> bool {
+        let action = self.niri.config.borrow().gestures.four_finger_swipe;
+        // Keep the action chosen at the start if the config reloads during the swipe.
+        self.niri.four_finger_swipe = match action {
+            FourFingerSwipeAction::Expose => Some(FourFingerSwipe::ExposePending { dx: 0., dy: 0. }),
+            FourFingerSwipeAction::Overview => {
+                self.niri.layout.overview_gesture_begin();
+                self.niri.queue_redraw_all();
+                Some(FourFingerSwipe::Overview)
+            }
+            FourFingerSwipeAction::Off => None,
+        };
+        self.niri.four_finger_swipe.is_some()
+    }
+
+    fn update_four_finger_swipe(&mut self, dx: f64, dy: f64, timestamp: Duration) -> bool {
+        match self.niri.four_finger_swipe {
+            Some(FourFingerSwipe::ExposePending { .. } | FourFingerSwipe::ExposeActive { .. }) => {
+                self.update_expose_swipe(dx, dy, timestamp);
+            }
+            Some(FourFingerSwipe::Overview) => {
+                if self.niri.layout.overview_gesture_update(-dy, timestamp) == Some(true) {
+                    self.niri.queue_redraw_all();
+                }
+            }
+            Some(FourFingerSwipe::Ignored) => (),
+            None => return false,
+        }
+        true
+    }
+
     fn expose_swipe_blocked(&self) -> bool {
         self.niri.is_locked()
             || self.niri.screenshot_ui.is_open()
@@ -4393,13 +4422,13 @@ impl State {
 
     fn update_expose_swipe(&mut self, dx: f64, mut dy: f64, timestamp: Duration) {
         if self.expose_swipe_blocked() {
-            self.end_expose_swipe(timestamp, true);
-            self.niri.expose_swipe = Some(ExposeSwipe::Ignored);
+            self.end_four_finger_swipe(timestamp, true);
+            self.niri.four_finger_swipe = Some(FourFingerSwipe::Ignored);
             return;
         }
 
-        match self.niri.expose_swipe.as_mut() {
-            Some(ExposeSwipe::Pending {
+        match self.niri.four_finger_swipe.as_mut() {
+            Some(FourFingerSwipe::ExposePending {
                 dx: total_x,
                 dy: total_y,
             }) => {
@@ -4408,7 +4437,7 @@ impl State {
                 if total_y.abs() <= total_x.abs() {
                     // Give small movements time to settle on a direction before ignoring them.
                     if total_x.powi(2) + total_y.powi(2) >= 16. * 16. {
-                        self.niri.expose_swipe = Some(ExposeSwipe::Ignored);
+                        self.niri.four_finger_swipe = Some(FourFingerSwipe::Ignored);
                     }
                     return;
                 }
@@ -4423,12 +4452,12 @@ impl State {
                     .filter(|_| !opening)
                     .and_then(|output| self.hovered_expose_window_on_close(output));
                 if !self.niri.layout.all_outputs_expose_gesture_begin(opening) {
-                    self.niri.expose_swipe = Some(ExposeSwipe::Ignored);
+                    self.niri.four_finger_swipe = Some(FourFingerSwipe::Ignored);
                     return;
                 }
-                self.niri.expose_swipe = Some(ExposeSwipe::Active { hovered });
+                self.niri.four_finger_swipe = Some(FourFingerSwipe::ExposeActive { hovered });
             }
-            Some(ExposeSwipe::Active { .. }) => (),
+            Some(FourFingerSwipe::ExposeActive { .. }) => (),
             _ => return,
         }
 
@@ -4441,27 +4470,32 @@ impl State {
         }
     }
 
-    fn end_expose_swipe(&mut self, timestamp: Duration, cancelled: bool) -> bool {
-        let Some(swipe) = self.niri.expose_swipe.take() else {
-            return false;
-        };
-        if let ExposeSwipe::Active { hovered } = swipe {
-            let cancelled = cancelled || self.expose_swipe_blocked();
-            let output = hovered
-                .as_ref()
-                .and_then(|_| self.niri.layout.all_outputs_expose_output())
-                .cloned();
-            if self
-                .niri
-                .layout
-                .all_outputs_expose_gesture_end(timestamp, cancelled, hovered.as_ref())
-            {
-                if let Some(output) = output.filter(|_| !self.niri.layout.is_all_outputs_expose_open())
-                {
-                    self.warp_cursor_after_expose_selection(&output);
+    fn end_four_finger_swipe(&mut self, timestamp: Duration, cancelled: bool) -> bool {
+        let hovered = match self.niri.four_finger_swipe.take() {
+            Some(FourFingerSwipe::Overview) => {
+                if self.niri.layout.overview_gesture_end() {
+                    self.niri.queue_redraw_all();
                 }
-                self.niri.queue_redraw_all();
+                return true;
             }
+            Some(FourFingerSwipe::ExposeActive { hovered }) => hovered,
+            Some(FourFingerSwipe::ExposePending { .. } | FourFingerSwipe::Ignored) => return true,
+            None => return false,
+        };
+        let cancelled = cancelled || self.expose_swipe_blocked();
+        let output = hovered
+            .as_ref()
+            .and_then(|_| self.niri.layout.all_outputs_expose_output())
+            .cloned();
+        if self
+            .niri
+            .layout
+            .all_outputs_expose_gesture_end(timestamp, cancelled, hovered.as_ref())
+        {
+            if let Some(output) = output.filter(|_| !self.niri.layout.is_all_outputs_expose_open()) {
+                self.warp_cursor_after_expose_selection(&output);
+            }
+            self.niri.queue_redraw_all();
         }
         true
     }
@@ -5673,6 +5707,37 @@ mod tests {
     use crate::tests::Fixture;
 
     #[test]
+    fn four_finger_swipe_can_use_overview_or_turn_expose_off() {
+        let config = Config::parse_mem(r#"gestures { four-finger-swipe "overview"; }"#).unwrap();
+        let mut fixture = Fixture::with_config(config);
+        fixture.add_output(1, (1280, 720));
+
+        let state = fixture.niri_state();
+        let timestamp = state.niri.clock.now_unadjusted();
+        assert!(state.begin_four_finger_swipe());
+        assert!(state.update_four_finger_swipe(0., -300., timestamp));
+        assert!(state.end_four_finger_swipe(timestamp, false));
+        assert!(state.niri.layout.is_overview_open());
+        assert!(!state.niri.layout.is_expose_open());
+        fixture.niri_complete_animations();
+
+        let state = fixture.niri_state();
+        let timestamp = state.niri.clock.now_unadjusted();
+        assert!(state.begin_four_finger_swipe());
+        let config = Config::parse_mem(r#"gestures { four-finger-swipe "off"; }"#).unwrap();
+        state.reload_config(Ok(config));
+        assert!(state.update_four_finger_swipe(0., 300., timestamp));
+        assert!(state.end_four_finger_swipe(timestamp, false));
+        assert!(!state.niri.layout.is_overview_open());
+
+        assert!(!state.begin_four_finger_swipe());
+        assert!(!state.update_four_finger_swipe(0., -300., timestamp));
+        assert!(!state.end_four_finger_swipe(timestamp, false));
+        assert!(!state.niri.layout.is_overview_open());
+        assert!(!state.niri.layout.is_expose_open());
+    }
+
+    #[test]
     fn vertical_four_finger_swipe_opens_and_closes_all_outputs_expose() {
         let mut fixture = Fixture::new();
         fixture.add_output(1, (1280, 720));
@@ -5682,9 +5747,9 @@ mod tests {
 
         let swipe = |fixture: &mut Fixture, dx, dy| {
             let state = fixture.niri_state();
-            state.niri.expose_swipe = Some(ExposeSwipe::Pending { dx: 0., dy: 0. });
-            state.update_expose_swipe(dx, dy, Duration::ZERO);
-            assert!(state.end_expose_swipe(Duration::from_millis(200), false));
+            assert!(state.begin_four_finger_swipe());
+            state.update_four_finger_swipe(dx, dy, Duration::ZERO);
+            assert!(state.end_four_finger_swipe(Duration::from_millis(200), false));
         };
         swipe(&mut fixture, 0., -30.);
         swipe(&mut fixture, 100., -55.);
@@ -5710,15 +5775,15 @@ mod tests {
 
         for (dy, open) in [(20., true), (-20., false)] {
             let state = fixture.niri_state();
-            state.niri.expose_swipe = Some(ExposeSwipe::Pending { dx: 0., dy: 0. });
-            state.update_expose_swipe(0., dy, Duration::ZERO);
+            assert!(state.begin_four_finger_swipe());
+            state.update_four_finger_swipe(0., dy, Duration::ZERO);
             assert!(matches!(
-                state.niri.expose_swipe,
-                Some(ExposeSwipe::Active { .. })
+                state.niri.four_finger_swipe,
+                Some(FourFingerSwipe::ExposeActive { .. })
             ));
 
-            state.update_expose_swipe(0., -10. * dy, Duration::from_millis(100));
-            assert!(state.end_expose_swipe(Duration::from_millis(300), false));
+            state.update_four_finger_swipe(0., -10. * dy, Duration::from_millis(100));
+            assert!(state.end_four_finger_swipe(Duration::from_millis(300), false));
             assert_eq!(state.niri.layout.is_all_outputs_expose_open(), open);
             fixture.niri_complete_animations();
         }
@@ -5730,22 +5795,22 @@ mod tests {
         fixture.add_output(1, (1280, 720));
 
         let state = fixture.niri_state();
-        state.niri.expose_swipe = Some(ExposeSwipe::Pending { dx: 0., dy: 0. });
-        state.update_expose_swipe(1., -0.25, Duration::ZERO);
+        assert!(state.begin_four_finger_swipe());
+        state.update_four_finger_swipe(1., -0.25, Duration::ZERO);
         assert!(matches!(
-            state.niri.expose_swipe,
-            Some(ExposeSwipe::Pending { .. })
+            state.niri.four_finger_swipe,
+            Some(FourFingerSwipe::ExposePending { .. })
         ));
         assert!(!state.niri.layout.is_all_outputs_expose_open());
 
-        state.update_expose_swipe(0.25, -1.5, Duration::from_millis(100));
+        state.update_four_finger_swipe(0.25, -1.5, Duration::from_millis(100));
         assert!(matches!(
-            state.niri.expose_swipe,
-            Some(ExposeSwipe::Active { .. })
+            state.niri.four_finger_swipe,
+            Some(FourFingerSwipe::ExposeActive { .. })
         ));
         assert!(state.niri.layout.is_all_outputs_expose_open());
 
-        assert!(state.end_expose_swipe(Duration::from_millis(300), false));
+        assert!(state.end_four_finger_swipe(Duration::from_millis(300), false));
         assert!(!state.niri.layout.is_all_outputs_expose_open());
     }
 
@@ -5758,19 +5823,19 @@ mod tests {
         fixture.niri().layout.toggle_expose_all_outputs();
 
         let state = fixture.niri_state();
-        state.niri.expose_swipe = Some(ExposeSwipe::Pending { dx: 0., dy: 0. });
-        state.update_expose_swipe(1., 0.25, Duration::ZERO);
+        assert!(state.begin_four_finger_swipe());
+        state.update_four_finger_swipe(1., 0.25, Duration::ZERO);
         assert!(matches!(
-            state.niri.expose_swipe,
-            Some(ExposeSwipe::Pending { .. })
+            state.niri.four_finger_swipe,
+            Some(FourFingerSwipe::ExposePending { .. })
         ));
-        state.update_expose_swipe(0.25, 1.5, Duration::from_millis(100));
+        state.update_four_finger_swipe(0.25, 1.5, Duration::from_millis(100));
         assert!(matches!(
-            state.niri.expose_swipe,
-            Some(ExposeSwipe::Active { .. })
+            state.niri.four_finger_swipe,
+            Some(FourFingerSwipe::ExposeActive { .. })
         ));
 
-        assert!(state.end_expose_swipe(Duration::from_millis(300), false));
+        assert!(state.end_four_finger_swipe(Duration::from_millis(300), false));
         assert!(state.niri.layout.is_all_outputs_expose_open());
     }
 

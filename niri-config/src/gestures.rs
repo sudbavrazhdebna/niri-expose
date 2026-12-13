@@ -5,6 +5,7 @@ use crate::FloatOrInt;
 pub struct Gestures {
     pub dnd_edge_view_scroll: DndEdgeViewScroll,
     pub dnd_edge_workspace_switch: DndEdgeWorkspaceSwitch,
+    pub four_finger_swipe: FourFingerSwipeAction,
     pub hot_corners: HotCorners,
     pub hot_corners_expose: Option<HotCorners>,
     pub hot_corners_expose_all_outputs: Option<HotCorners>,
@@ -16,6 +17,8 @@ pub struct GesturesPart {
     pub dnd_edge_view_scroll: Option<DndEdgeViewScrollPart>,
     #[knuffel(child)]
     pub dnd_edge_workspace_switch: Option<DndEdgeWorkspaceSwitchPart>,
+    #[knuffel(child, unwrap(argument))]
+    pub four_finger_swipe: Option<FourFingerSwipeAction>,
     #[knuffel(child)]
     pub hot_corners: Option<HotCorners>,
     #[knuffel(child)]
@@ -31,13 +34,21 @@ impl MergeWith<GesturesPart> for Gestures {
             dnd_edge_view_scroll,
             dnd_edge_workspace_switch,
         );
-        merge_clone!((self, part), hot_corners);
+        merge_clone!((self, part), four_finger_swipe, hot_corners);
         merge_clone_opt!(
             (self, part),
             hot_corners_expose,
             hot_corners_expose_all_outputs,
         );
     }
+}
+
+#[derive(knuffel::DecodeScalar, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum FourFingerSwipeAction {
+    #[default]
+    Expose,
+    Overview,
+    Off,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

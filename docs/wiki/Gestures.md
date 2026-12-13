@@ -65,6 +65,7 @@ Move the view horizontally with three-finger horizontal swipes.
 Swipe up with four fingers to gather windows from all monitors in Exposé on the active monitor.
 Swipe down with four fingers to close it.
 The thumbnails follow your fingers. When you release, Exposé settles based on the distance and speed of the swipe.
+Use [`four-finger-swipe`](./Configuration:-Gestures.md#four-finger-swipe) to restore the Overview gesture or disable compositor handling of the swipe.
 
 ### Touchscreen
 

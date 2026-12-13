@@ -629,7 +629,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::gestures::HotCorners;
+    use crate::gestures::{FourFingerSwipeAction, HotCorners};
 
     #[test]
     fn can_create_default_config() {
@@ -716,6 +716,22 @@ mod tests {
                 Action::ToggleExposeAllOutputs
             ]
         );
+    }
+
+    #[test]
+    fn four_finger_swipe_can_be_overridden() {
+        assert_eq!(
+            do_parse("").gestures.four_finger_swipe,
+            FourFingerSwipeAction::Expose
+        );
+        for (name, action) in [
+            ("expose", FourFingerSwipeAction::Expose),
+            ("overview", FourFingerSwipeAction::Overview),
+            ("off", FourFingerSwipeAction::Off),
+        ] {
+            let config = do_parse(&format!(r#"gestures {{ four-finger-swipe "{name}"; }}"#));
+            assert_eq!(config.gestures.four_finger_swipe, action);
+        }
     }
 
     #[test]
@@ -1017,6 +1033,7 @@ mod tests {
             }
 
             gestures {
+                four-finger-swipe "overview"
                 dnd-edge-view-scroll {
                     trigger-width 10
                     max-speed 50
@@ -1840,6 +1857,7 @@ mod tests {
                     delay_ms: 100,
                     max_speed: 1500.0,
                 },
+                four_finger_swipe: Overview,
                 hot_corners: HotCorners {
                     off: false,
                     top_left: false,
