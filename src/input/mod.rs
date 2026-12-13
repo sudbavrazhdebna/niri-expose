@@ -5751,11 +5751,12 @@ mod tests {
             state.update_four_finger_swipe(dx, dy, Duration::ZERO);
             assert!(state.end_four_finger_swipe(Duration::from_millis(200), false));
         };
-        swipe(&mut fixture, 0., -30.);
+        swipe(&mut fixture, 0., -45.);
         swipe(&mut fixture, 100., -55.);
         assert!(!fixture.niri().layout.is_expose_open());
 
-        swipe(&mut fixture, 5., -180.);
+        swipe(&mut fixture, 5., -55.);
+        assert!(fixture.niri().layout.is_all_outputs_expose_open());
         assert_eq!(
             fixture.niri().layout.all_outputs_expose_output(),
             Some(&output)
@@ -5764,7 +5765,7 @@ mod tests {
 
         fixture.niri_focus_output(1);
         fixture.niri_complete_animations();
-        swipe(&mut fixture, 0., 180.);
+        swipe(&mut fixture, 0., 55.);
         assert!(!fixture.niri().layout.is_expose_open());
     }
 

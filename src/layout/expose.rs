@@ -31,7 +31,8 @@ const SINGLETON_ROW_PENALTY: f64 = 0.125;
 const MIXED_PAIR_MIN_SCALE_RATIO: f64 = 0.85;
 const HOVER_SCALE: f64 = 0.02;
 const HOVER_DURATION_MS: u64 = 180;
-const EXPOSE_GESTURE_MOVEMENT: f64 = 180.;
+// Vertical touchpad movement for the full Exposé transition.
+const EXPOSE_GESTURE_MOVEMENT: f64 = 100.;
 
 #[derive(Debug)]
 pub(super) struct ExposeWindow<I> {
@@ -69,7 +70,7 @@ impl<I> ExposeWindow<I> {
         target: Rectangle<f64, Logical>,
         progress: f64,
     ) -> Rectangle<f64, Logical> {
-        // Limit shrinkage past either endpoint to keep tiny thumbnails visible.
+        // Limit shrinkage during overtravel at the closed end.
         let min_scale = 1. - OVERVIEW_GESTURE_RUBBER_BAND.limit;
         let min_width = self.origin_size.w.min(target.size.w) * min_scale;
         let min_height = self.origin_size.h.min(target.size.h) * min_scale;
@@ -286,8 +287,9 @@ impl ExposeProgress {
         match self {
             Self::Animation(animation) => animation
                 .clamped_value()
-                .clamp(-rubber_band.limit, 1. + rubber_band.limit),
-            Self::Gesture(gesture) => rubber_band.clamp(0., 1., gesture.position()),
+                .clamp(-rubber_band.limit, 1.),
+            // Going past the grid would move each thumbnail along a different trajectory.
+            Self::Gesture(gesture) => rubber_band.clamp(0., 1., gesture.position().min(1.)),
         }
     }
 
@@ -497,7 +499,7 @@ impl<W: LayoutElement> Layout<W> {
             self.close_all_outputs_expose();
             return true;
         }
-        let velocity = if cancelled {
+        let velocity = if cancelled || (open && progress == 1.) {
             0.
         } else {
             gesture.tracker.velocity() / EXPOSE_GESTURE_MOVEMENT
