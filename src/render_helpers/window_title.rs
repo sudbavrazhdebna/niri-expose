@@ -20,14 +20,16 @@ pub(crate) struct Caption<'a> {
     pub width: i32,
     /// An empty ID requests the generic application icon.
     pub app_id: Option<&'a str>,
+    pub background: bool,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct TitleTexture {
     title: String,
     scale: f64,
-    width_limit: Option<i32>,
+    width_limit: i32,
     app_id: Option<String>,
+    background: bool,
     context: Option<ContextId<GlesTexture>>,
     texture: Option<Option<TitleBuffer>>,
 }
@@ -38,22 +40,22 @@ impl TitleTexture {
         renderer: &mut GlesRenderer,
         title: &str,
         scale: f64,
-        caption: Option<Caption<'_>>,
+        caption: Caption<'_>,
     ) -> Option<TitleBuffer> {
         let context = Some(renderer.context_id());
-        let width_limit = caption.map(|caption| caption.width);
-        let app_id = caption.and_then(|caption| caption.app_id);
         if self.title != title
             || self.scale != scale
-            || self.width_limit != width_limit
-            || self.app_id.as_deref() != app_id
+            || self.width_limit != caption.width
+            || self.app_id.as_deref() != caption.app_id
+            || self.background != caption.background
             || self.context != context
         {
             self.texture = None;
             self.title = title.to_owned();
             self.scale = scale;
-            self.width_limit = width_limit;
-            self.app_id = app_id.map(str::to_owned);
+            self.width_limit = caption.width;
+            self.app_id = caption.app_id.map(str::to_owned);
+            self.background = caption.background;
             self.context = context;
         }
 
@@ -71,7 +73,7 @@ fn generate(
     renderer: &mut GlesRenderer,
     title: &str,
     scale: f64,
-    caption: Option<Caption<'_>>,
+    caption: Caption<'_>,
 ) -> anyhow::Result<TitleBuffer> {
     let _span = tracy_client::span!("window_title::generate");
 
@@ -82,7 +84,7 @@ fn generate(
     let cr = cairo::Context::new(&surface)?;
     let layout = pangocairo::functions::create_layout(&cr);
     layout.context().set_round_glyph_positions(false);
-    if caption.is_some() {
+    if caption.background {
         // The caption is composited over wallpaper and may land on a rotated output.
         let mut options = cairo::FontOptions::new()?;
         options.set_antialias(cairo::Antialias::Gray);
@@ -92,15 +94,15 @@ fn generate(
     layout.set_font_description(Some(&font));
     layout.set_text(title);
 
-    let (pad_x, pad_y) = if caption.is_some() {
+    let (pad_x, pad_y) = if caption.background {
         ((6. * scale).round() as i32, (2. * scale).round() as i32)
     } else {
         (0, 0)
     };
-    let inner_width = caption.map_or(16383, |caption| caption.width.min(16383)) - pad_x * 2;
+    let inner_width = caption.width.min(16383) - pad_x * 2;
     ensure!(inner_width > 0);
     let icon = caption
-        .and_then(|caption| caption.app_id)
+        .app_id
         .and_then(|id| app_icon::load(id, (16. * scale).round() as i32))
         .filter(|icon| icon.width() <= inner_width);
     let (icon_width, icon_height) = icon
@@ -115,7 +117,7 @@ fn generate(
     let (text_width, text_height) = if title.is_empty() || max_text_width <= 0 {
         (0, 0)
     } else {
-        if caption.is_some() && layout.size().0 > max_text_width * pango::SCALE {
+        if layout.size().0 > max_text_width * pango::SCALE {
             layout.set_width(max_text_width * pango::SCALE);
             layout.set_ellipsize(EllipsizeMode::End);
         }
@@ -130,7 +132,7 @@ fn generate(
 
     let surface = ImageSurface::create(cairo::Format::ARgb32, width, height)?;
     let cr = cairo::Context::new(&surface)?;
-    if caption.is_some() {
+    if caption.background {
         let radius = f64::from(width.min(height)) / 2.;
         let center_y = f64::from(height) / 2.;
         cr.arc(radius, center_y, radius, FRAC_PI_2, 3. * FRAC_PI_2);

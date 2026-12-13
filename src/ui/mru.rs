@@ -34,7 +34,7 @@ use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
 use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
-use crate::render_helpers::window_title::{TitleTexture, FONT};
+use crate::render_helpers::window_title::{Caption, TitleTexture, FONT};
 use crate::render_helpers::RenderCtx;
 use crate::utils::{
     baba_is_float_offset, output_size, round_logical_in_physical, to_physical_precise_round,
@@ -315,15 +315,17 @@ impl Thumbnail {
         renderer: &mut GlesRenderer,
         mapped: &Mapped,
         scale: f64,
+        preview_width: f64,
     ) -> Option<MruTexture> {
-        with_toplevel_role(mapped.toplevel(), |role| {
-            role.title
-                .as_ref()
-                .and_then(|title| {
-                    self.title_texture
-                        .borrow_mut()
-                        .get(renderer, title, scale, None)
-                })
+        mapped.with_title_and_app_id(|title, app_id| {
+            let caption = Caption {
+                width: (preview_width * scale).round() as i32,
+                app_id: Some(app_id.unwrap_or_default()),
+                background: false,
+            };
+            self.title_texture
+                .borrow_mut()
+                .get(renderer, title.unwrap_or_default(), scale, caption)
         })
     }
 
@@ -447,7 +449,8 @@ impl Thumbnail {
         });
 
         let mut title_size = None;
-        let title_texture = self.title_texture(ctx.as_gles().renderer, mapped, scale);
+        let title_texture =
+            self.title_texture(ctx.as_gles().renderer, mapped, scale, preview_geo.size.w);
         let title_texture = title_texture.map(|texture| {
             let mut size = texture.logical_size();
             size.w = f64::min(size.w, preview_geo.size.w);
@@ -455,7 +458,7 @@ impl Thumbnail {
             (texture, size)
         });
 
-        // Hide title for blocked-out windows, but only after computing the title size. This way,
+        // Hide the caption for blocked-out windows after computing its size. This way,
         // the background and the border won't have to oscillate in size between normal and
         // screencast renders, causing excessive damage.
         let should_block_out = ctx.target.should_block_out(mapped.rules().block_out_from);

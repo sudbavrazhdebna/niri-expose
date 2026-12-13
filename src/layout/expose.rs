@@ -180,10 +180,11 @@ impl<I> ExposeWindow<I> {
             let caption = Caption {
                 width: width_limit,
                 app_id,
+                background: true,
             };
             self.caption
                 .borrow_mut()
-                .get(ctx.as_gles().renderer, title, scale, Some(caption))
+                .get(ctx.as_gles().renderer, title, scale, caption)
         })?;
         let mut size = texture.logical_size();
         size.w = size.w.min(rect.size.w);
