@@ -12,7 +12,7 @@ use smithay::output::Output;
 use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
 
 use super::monitor::{MonitorInnerRenderElement, MonitorRenderElement};
-use super::{Layout, LayoutElement};
+use super::{Layout, LayoutElement, OVERVIEW_GESTURE_RUBBER_BAND};
 use crate::animation::{Animation, Clock, Curve};
 use crate::input::swipe_tracker::SwipeTracker;
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
@@ -69,11 +69,15 @@ impl<I> ExposeWindow<I> {
         target: Rectangle<f64, Logical>,
         progress: f64,
     ) -> Rectangle<f64, Logical> {
+        // Limit shrinkage past either endpoint to keep tiny thumbnails visible.
+        let min_scale = 1. - OVERVIEW_GESTURE_RUBBER_BAND.limit;
+        let min_width = self.origin_size.w.min(target.size.w) * min_scale;
+        let min_height = self.origin_size.h.min(target.size.h) * min_scale;
         Rectangle::new(
             self.origin + (target.loc - self.origin).upscale(progress),
             Size::from((
-                self.origin_size.w + (target.size.w - self.origin_size.w) * progress,
-                self.origin_size.h + (target.size.h - self.origin_size.h) * progress,
+                (self.origin_size.w + (target.size.w - self.origin_size.w) * progress).max(min_width),
+                (self.origin_size.h + (target.size.h - self.origin_size.h) * progress).max(min_height),
             )),
         )
     }
@@ -270,13 +274,20 @@ struct ExposeGesture {
     was_open: bool,
 }
 
+impl ExposeGesture {
+    fn position(&self) -> f64 {
+        self.start + self.tracker.pos() / EXPOSE_GESTURE_MOVEMENT
+    }
+}
+
 impl ExposeProgress {
     fn value(&self) -> f64 {
+        let rubber_band = OVERVIEW_GESTURE_RUBBER_BAND;
         match self {
-            Self::Animation(animation) => animation.clamped_value().clamp(0., 1.),
-            Self::Gesture(gesture) => {
-                (gesture.start + gesture.tracker.pos() / EXPOSE_GESTURE_MOVEMENT).clamp(0., 1.)
-            }
+            Self::Animation(animation) => animation
+                .clamped_value()
+                .clamp(-rubber_band.limit, 1. + rubber_band.limit),
+            Self::Gesture(gesture) => rubber_band.clamp(0., 1., gesture.position()),
         }
     }
 
@@ -490,6 +501,7 @@ impl<W: LayoutElement> Layout<W> {
             0.
         } else {
             gesture.tracker.velocity() / EXPOSE_GESTURE_MOVEMENT
+                * OVERVIEW_GESTURE_RUBBER_BAND.clamp_derivative(0., 1., gesture.position())
         };
         expose.progress = ExposeProgress::Animation(Animation::new(
             self.clock.clone(),

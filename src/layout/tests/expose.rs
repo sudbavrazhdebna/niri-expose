@@ -271,6 +271,59 @@ fn all_outputs_expose_geometry_follows_the_swipe_until_release() {
 }
 
 #[test]
+fn all_outputs_expose_gesture_rubber_bands_at_both_ends() {
+    let mut layout = setup_two_outputs();
+    layout.update_config(&Config::default());
+    Op::AdvanceAnimations { msec_delta: 1000 }.apply(&mut layout);
+    let native = overview_geometries(&layout);
+    layout.toggle_expose_all_outputs();
+    Op::AdvanceAnimations { msec_delta: 1000 }.apply(&mut layout);
+    let targets = layout.expose_geometries_global();
+    let remote_x = |geometries: &[(usize, Rectangle<f64, Logical>)]| {
+        geometries.iter().find(|(id, _)| *id == 3).unwrap().1.loc.x
+    };
+
+    for (open, dy, endpoint, opposite) in
+        [(true, -18., &targets, &native), (false, 18., &native, &targets)]
+    {
+        let edge = remote_x(endpoint);
+        let distance = edge - remote_x(opposite);
+        let overtravel = |geometries: &[(usize, Rectangle<f64, Logical>)]| {
+            (remote_x(geometries) - edge) / distance
+        };
+
+        assert!(layout.all_outputs_expose_gesture_begin(!open));
+        assert!(layout.all_outputs_expose_gesture_update(dy, Duration::ZERO));
+        let small = overtravel(&layout.expose_geometries_global());
+        assert!(small > 0.);
+        assert!(layout.all_outputs_expose_gesture_update(100. * dy, Duration::from_millis(100)));
+        let stretched = layout.expose_geometries_global();
+        let large = overtravel(&stretched);
+        assert!(small < large && large < 0.05);
+
+        assert!(layout.all_outputs_expose_gesture_end(Duration::from_millis(300), false, None));
+        assert_eq!(layout.is_all_outputs_expose_open(), open);
+        assert_geometries_eq(&layout.expose_geometries_global(), &stretched);
+        Op::AdvanceAnimations { msec_delta: 100 }.apply(&mut layout);
+        let returning = overtravel(&layout.expose_geometries_global());
+        assert!(returning > 0. && returning < large);
+        Op::AdvanceAnimations { msec_delta: 900 }.apply(&mut layout);
+        assert_eq!(layout.all_outputs_expose_output().is_some(), open);
+        let resting = if open {
+            layout.expose_geometries_global()
+        } else {
+            overview_geometries(&layout)
+        };
+        assert_geometries_eq(&resting, endpoint);
+        if open {
+            layout.toggle_expose_all_outputs();
+            Op::AdvanceAnimations { msec_delta: 1000 }.apply(&mut layout);
+        }
+    }
+    layout.verify_invariants();
+}
+
+#[test]
 fn closing_expose_swipe_confirms_hover_only_when_completed() {
     let mut layout = setup_two_outputs();
     let mut config = Config::default();

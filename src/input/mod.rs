@@ -4405,19 +4405,17 @@ impl State {
             }) => {
                 *total_x += dx;
                 *total_y += dy;
-                // Follow a vertical swipe as soon as it can open or close Exposé.
-                let opening = *total_y < 0.;
-                let can_start = total_y.abs() > total_x.abs()
-                    && opening != self.niri.layout.is_all_outputs_expose_open();
-                if !can_start {
+                if total_y.abs() <= total_x.abs() {
                     // Give small movements time to settle on a direction before ignoring them.
                     if total_x.powi(2) + total_y.powi(2) >= 16. * 16. {
                         self.niri.expose_swipe = Some(ExposeSwipe::Ignored);
                     }
                     return;
                 }
+                // Either direction can start the gesture, including pulling past an endpoint.
+                let opening = !self.niri.layout.is_all_outputs_expose_open();
                 dy = *total_y;
-                // Closing moves the previews away from the cursor. Hit-test before that starts.
+                // The previews can move away from the cursor. Hit-test before that starts.
                 let hovered = self
                     .niri
                     .layout
@@ -5703,6 +5701,27 @@ mod tests {
         fixture.niri_complete_animations();
         swipe(&mut fixture, 0., 180.);
         assert!(!fixture.niri().layout.is_expose_open());
+    }
+
+    #[test]
+    fn four_finger_expose_swipe_can_start_in_the_opposite_direction() {
+        let mut fixture = Fixture::new();
+        fixture.add_output(1, (1280, 720));
+
+        for (dy, open) in [(20., true), (-20., false)] {
+            let state = fixture.niri_state();
+            state.niri.expose_swipe = Some(ExposeSwipe::Pending { dx: 0., dy: 0. });
+            state.update_expose_swipe(0., dy, Duration::ZERO);
+            assert!(matches!(
+                state.niri.expose_swipe,
+                Some(ExposeSwipe::Active { .. })
+            ));
+
+            state.update_expose_swipe(0., -10. * dy, Duration::from_millis(100));
+            assert!(state.end_expose_swipe(Duration::from_millis(300), false));
+            assert_eq!(state.niri.layout.is_all_outputs_expose_open(), open);
+            fixture.niri_complete_animations();
+        }
     }
 
     #[test]
