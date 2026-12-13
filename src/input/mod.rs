@@ -4405,26 +4405,26 @@ impl State {
             }) => {
                 *total_x += dx;
                 *total_y += dy;
-                // An open Exposé can follow a downward swipe as soon as it is vertical.
-                let closing = *total_y > total_x.abs()
-                    && self.niri.layout.is_all_outputs_expose_open();
-                // Use the same movement threshold as three-finger swipes to pick an axis.
-                if !closing && total_x.powi(2) + total_y.powi(2) < 16. * 16. {
+                // Follow a vertical swipe as soon as it can open or close Exposé.
+                let opening = *total_y < 0.;
+                let can_start = total_y.abs() > total_x.abs()
+                    && opening != self.niri.layout.is_all_outputs_expose_open();
+                if !can_start {
+                    // Give small movements time to settle on a direction before ignoring them.
+                    if total_x.powi(2) + total_y.powi(2) >= 16. * 16. {
+                        self.niri.expose_swipe = Some(ExposeSwipe::Ignored);
+                    }
                     return;
                 }
                 dy = *total_y;
-                if dy.abs() <= total_x.abs() {
-                    self.niri.expose_swipe = Some(ExposeSwipe::Ignored);
-                    return;
-                }
                 // Closing moves the previews away from the cursor. Hit-test before that starts.
                 let hovered = self
                     .niri
                     .layout
                     .all_outputs_expose_output()
-                    .filter(|_| closing)
+                    .filter(|_| !opening)
                     .and_then(|output| self.hovered_expose_window_on_close(output));
-                if !self.niri.layout.all_outputs_expose_gesture_begin(dy < 0.) {
+                if !self.niri.layout.all_outputs_expose_gesture_begin(opening) {
                     self.niri.expose_swipe = Some(ExposeSwipe::Ignored);
                     return;
                 }
@@ -5703,6 +5703,31 @@ mod tests {
         fixture.niri_complete_animations();
         swipe(&mut fixture, 0., 180.);
         assert!(!fixture.niri().layout.is_expose_open());
+    }
+
+    #[test]
+    fn slow_four_finger_swipe_starts_opening_expose_as_soon_as_direction_is_clear() {
+        let mut fixture = Fixture::new();
+        fixture.add_output(1, (1280, 720));
+
+        let state = fixture.niri_state();
+        state.niri.expose_swipe = Some(ExposeSwipe::Pending { dx: 0., dy: 0. });
+        state.update_expose_swipe(1., -0.25, Duration::ZERO);
+        assert!(matches!(
+            state.niri.expose_swipe,
+            Some(ExposeSwipe::Pending { .. })
+        ));
+        assert!(!state.niri.layout.is_all_outputs_expose_open());
+
+        state.update_expose_swipe(0.25, -1.5, Duration::from_millis(100));
+        assert!(matches!(
+            state.niri.expose_swipe,
+            Some(ExposeSwipe::Active { .. })
+        ));
+        assert!(state.niri.layout.is_all_outputs_expose_open());
+
+        assert!(state.end_expose_swipe(Duration::from_millis(300), false));
+        assert!(!state.niri.layout.is_all_outputs_expose_open());
     }
 
     #[test]
