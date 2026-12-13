@@ -1092,6 +1092,7 @@ impl<W: LayoutElement> Monitor<W> {
                             target: Rectangle::default(),
                             size: tile.tile_size(),
                             origin_size: tile.tile_size().upscale(zoom),
+                            grid_center: None,
                             caption: Default::default(),
                             hover: ExposeHover::Pending,
                         },

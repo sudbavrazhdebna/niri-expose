@@ -271,22 +271,40 @@ fn all_outputs_expose_geometry_follows_the_swipe_until_release() {
 }
 
 #[test]
-fn opening_expose_swipe_holds_thumbnails_in_the_grid_past_full_travel() {
+fn opening_expose_swipe_scales_the_grid_together_past_full_travel() {
     let mut layout = setup_two_outputs();
     layout.update_config(&Config::default());
     Op::AdvanceAnimations { msec_delta: 1000 }.apply(&mut layout);
-    let targets = all_targets(&layout, layout.active_output().unwrap());
+    let output = layout.active_output().unwrap();
+    let grid_center = center(layout.monitor_for_output(output).unwrap().working_area);
+    let targets = all_targets(&layout, output);
 
     assert!(layout.all_outputs_expose_gesture_begin(true));
-    assert!(layout.all_outputs_expose_gesture_update(-180., Duration::ZERO));
+    assert!(layout.all_outputs_expose_gesture_update(-100., Duration::ZERO));
     assert_geometries_eq(&layout.expose_geometries_global(), &targets);
-    assert!(layout.all_outputs_expose_gesture_update(-150., Duration::from_millis(50)));
-    assert_geometries_eq(&layout.expose_geometries_global(), &targets);
+    assert!(layout.all_outputs_expose_gesture_update(-10., Duration::from_millis(25)));
+    let slight = layout.expose_geometries_global();
+    assert!(layout.all_outputs_expose_gesture_update(-180., Duration::from_millis(50)));
+    let stretched = layout.expose_geometries_global();
+    let scale = stretched[0].1.size.w / targets[0].1.size.w;
+    assert!((0.99..1.).contains(&scale));
+    assert!(stretched[0].1.size.w < slight[0].1.size.w);
+    let expected: Vec<_> = targets
+        .iter()
+        .map(|&(id, rect)| {
+            let loc = grid_center + (rect.loc - grid_center).upscale(scale);
+            (id, Rectangle::new(loc, rect.size.upscale(scale)))
+        })
+        .collect();
+    assert_geometries_eq(&stretched, &expected);
 
     assert!(layout.all_outputs_expose_gesture_end(Duration::from_millis(60), false, None));
     assert!(layout.is_all_outputs_expose_open());
-    assert_geometries_eq(&layout.expose_geometries_global(), &targets);
-    Op::AdvanceAnimations { msec_delta: 16 }.apply(&mut layout);
+    assert_geometries_eq(&layout.expose_geometries_global(), &stretched);
+    Op::AdvanceAnimations { msec_delta: 100 }.apply(&mut layout);
+    let returning = layout.expose_geometries_global();
+    assert!(returning[0].1.size.w > stretched[0].1.size.w);
+    Op::AdvanceAnimations { msec_delta: 900 }.apply(&mut layout);
     assert_geometries_eq(&layout.expose_geometries_global(), &targets);
 }
 
@@ -298,32 +316,30 @@ fn all_outputs_expose_gesture_rubber_bands_at_the_closed_end() {
     let native = overview_geometries(&layout);
     layout.toggle_expose_all_outputs();
     Op::AdvanceAnimations { msec_delta: 1000 }.apply(&mut layout);
-    let targets = layout.expose_geometries_global();
-    let remote_x = |geometries: &[(usize, Rectangle<f64, Logical>)]| {
-        geometries.iter().find(|(id, _)| *id == 3).unwrap().1.loc.x
+    let remote = |geometries: &[(usize, Rectangle<f64, Logical>)]| {
+        geometries.iter().find(|(id, _)| *id == 3).unwrap().1
     };
 
-    let edge = remote_x(&native);
-    let distance = edge - remote_x(&targets);
-    let overtravel = |geometries: &[(usize, Rectangle<f64, Logical>)]| {
-        (remote_x(geometries) - edge) / distance
-    };
+    let original = remote(&native);
 
     assert!(layout.all_outputs_expose_gesture_begin(false));
     assert!(layout.all_outputs_expose_gesture_update(118., Duration::ZERO));
-    let small = overtravel(&layout.expose_geometries_global());
-    assert!(small > 0.);
+    let slight = remote(&layout.expose_geometries_global());
+    assert!(slight.size.w > original.size.w);
     assert!(layout.all_outputs_expose_gesture_update(1800., Duration::from_millis(100)));
     let stretched = layout.expose_geometries_global();
-    let large = overtravel(&stretched);
-    assert!(small < large && large < 0.05);
+    let enlarged = remote(&stretched);
+    assert!(enlarged.size.w > slight.size.w);
+    assert!(enlarged.size.w < original.size.w * 1.01);
+    assert!((center(enlarged).x - center(original).x).abs() < 0.001);
+    assert!((center(enlarged).y - center(original).y).abs() < 0.001);
 
     assert!(layout.all_outputs_expose_gesture_end(Duration::from_millis(300), false, None));
     assert!(!layout.is_all_outputs_expose_open());
     assert_geometries_eq(&layout.expose_geometries_global(), &stretched);
     Op::AdvanceAnimations { msec_delta: 100 }.apply(&mut layout);
-    let returning = overtravel(&layout.expose_geometries_global());
-    assert!(returning > 0. && returning < large);
+    let returning = remote(&layout.expose_geometries_global());
+    assert!(original.size.w < returning.size.w && returning.size.w < enlarged.size.w);
     Op::AdvanceAnimations { msec_delta: 900 }.apply(&mut layout);
     assert!(layout.all_outputs_expose_output().is_none());
     assert_geometries_eq(&overview_geometries(&layout), &native);

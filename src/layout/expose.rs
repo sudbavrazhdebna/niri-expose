@@ -12,7 +12,7 @@ use smithay::output::Output;
 use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
 
 use super::monitor::{MonitorInnerRenderElement, MonitorRenderElement};
-use super::{Layout, LayoutElement, OVERVIEW_GESTURE_RUBBER_BAND};
+use super::{Layout, LayoutElement};
 use crate::animation::{Animation, Clock, Curve};
 use crate::input::swipe_tracker::SwipeTracker;
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
@@ -22,6 +22,7 @@ use crate::render_helpers::texture::TextureRenderElement;
 use crate::render_helpers::window_title::{Caption, TitleTexture};
 use crate::render_helpers::xray::XrayPos;
 use crate::render_helpers::RenderCtx;
+use crate::rubber_band::RubberBand;
 
 const CAPTION_SPACE: f64 = 30.;
 const CAPTION_GAP: f64 = 6.;
@@ -33,6 +34,10 @@ const HOVER_SCALE: f64 = 0.02;
 const HOVER_DURATION_MS: u64 = 180;
 // Vertical touchpad movement for the full Exposé transition.
 const EXPOSE_GESTURE_MOVEMENT: f64 = 100.;
+const EXPOSE_GESTURE_RUBBER_BAND: RubberBand = RubberBand {
+    stiffness: 0.12,
+    limit: 0.01,
+};
 
 #[derive(Debug)]
 pub(super) struct ExposeWindow<I> {
@@ -41,6 +46,7 @@ pub(super) struct ExposeWindow<I> {
     pub(super) target: Rectangle<f64, Logical>,
     pub(super) size: Size<f64, Logical>,
     pub(super) origin_size: Size<f64, Logical>,
+    pub(super) grid_center: Option<Point<f64, Logical>>,
     pub(super) caption: RefCell<TitleTexture>,
     pub(super) hover: ExposeHover,
 }
@@ -70,15 +76,26 @@ impl<I> ExposeWindow<I> {
         target: Rectangle<f64, Logical>,
         progress: f64,
     ) -> Rectangle<f64, Logical> {
-        // Limit shrinkage during overtravel at the closed end.
-        let min_scale = 1. - OVERVIEW_GESTURE_RUBBER_BAND.limit;
-        let min_width = self.origin_size.w.min(target.size.w) * min_scale;
-        let min_height = self.origin_size.h.min(target.size.h) * min_scale;
+        if progress < 0. {
+            let size = self.origin_size.upscale(1. - progress);
+            let loc = self.origin - (size - self.origin_size).to_point().downscale(2.);
+            return Rectangle::new(loc, size);
+        }
+        if progress > 1. {
+            let center = self
+                .grid_center
+                .unwrap_or_else(|| target.loc + target.size.to_point().downscale(2.));
+            let scale = 2. - progress;
+            return Rectangle::new(
+                center + (target.loc - center).upscale(scale),
+                target.size.upscale(scale),
+            );
+        }
         Rectangle::new(
             self.origin + (target.loc - self.origin).upscale(progress),
             Size::from((
-                (self.origin_size.w + (target.size.w - self.origin_size.w) * progress).max(min_width),
-                (self.origin_size.h + (target.size.h - self.origin_size.h) * progress).max(min_height),
+                self.origin_size.w + (target.size.w - self.origin_size.w) * progress,
+                self.origin_size.h + (target.size.h - self.origin_size.h) * progress,
             )),
         )
     }
@@ -279,18 +296,24 @@ impl ExposeGesture {
     fn position(&self) -> f64 {
         self.start + self.tracker.pos() / EXPOSE_GESTURE_MOVEMENT
     }
+
+    fn limits(&self) -> (f64, f64) {
+        // A swipe can start during the previous swipe's return from overtravel.
+        (self.start.min(0.), self.start.max(1.))
+    }
 }
 
 impl ExposeProgress {
     fn value(&self) -> f64 {
-        let rubber_band = OVERVIEW_GESTURE_RUBBER_BAND;
-        match self {
-            Self::Animation(animation) => animation
-                .clamped_value()
-                .clamp(-rubber_band.limit, 1.),
-            // Going past the grid would move each thumbnail along a different trajectory.
-            Self::Gesture(gesture) => rubber_band.clamp(0., 1., gesture.position().min(1.)),
-        }
+        let rubber_band = EXPOSE_GESTURE_RUBBER_BAND;
+        let value = match self {
+            Self::Animation(animation) => animation.clamped_value(),
+            Self::Gesture(gesture) => {
+                let (min, max) = gesture.limits();
+                rubber_band.clamp(min, max, gesture.position())
+            }
+        };
+        value.clamp(-rubber_band.limit, 1. + rubber_band.limit)
     }
 
     fn is_done(&self) -> bool {
@@ -433,7 +456,7 @@ impl<W: LayoutElement> Layout<W> {
 
         let expose = self.all_outputs_expose.as_ref().unwrap();
         let start = if opening { 0. } else { expose.progress.value() };
-        let settled = !opening && start == 1.;
+        let settled = !opening && start >= 1.;
         let native = settled.then(|| self.all_outputs_expose_windows(&expose.output));
         let expose = self.all_outputs_expose.as_mut().unwrap();
         if let Some(native) = native {
@@ -499,11 +522,13 @@ impl<W: LayoutElement> Layout<W> {
             self.close_all_outputs_expose();
             return true;
         }
-        let velocity = if cancelled || (open && progress == 1.) {
+        let past_target = if open { progress >= 1. } else { progress <= 0. };
+        let velocity = if cancelled || past_target {
             0.
         } else {
+            let (min, max) = gesture.limits();
             gesture.tracker.velocity() / EXPOSE_GESTURE_MOVEMENT
-                * OVERVIEW_GESTURE_RUBBER_BAND.clamp_derivative(0., 1., gesture.position())
+                * EXPOSE_GESTURE_RUBBER_BAND.clamp_derivative(min, max, gesture.position())
         };
         expose.progress = ExposeProgress::Animation(Animation::new(
             self.clock.clone(),
@@ -547,6 +572,7 @@ impl<W: LayoutElement> Layout<W> {
                                     id: tile.window().id().clone(),
                                     origin: origin.loc,
                                     origin_size: origin.size,
+                                    grid_center: None,
                                     target: native,
                                     size,
                                     caption: Default::default(),
@@ -602,8 +628,10 @@ impl<W: LayoutElement> Layout<W> {
                 }
             }
         }
+        let grid_center = area.loc + area.size.to_point().downscale(2.);
         for (window, target) in windows.iter_mut().zip(targets) {
             window.target = target;
+            window.grid_center = Some(grid_center);
         }
         self.all_outputs_expose = Some(AllOutputsExpose {
             output,
