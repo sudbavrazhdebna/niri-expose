@@ -6400,7 +6400,9 @@ impl Niri {
             }
 
             #[cfg(feature = "dbus")]
-            if let Err(err) = crate::utils::show_screenshot_notification(image_path.as_deref()) {
+            if let Err(err) =
+                crate::utils::show_screenshot_notification(image_path.as_deref(), size, &pixels)
+            {
                 warn!("error showing screenshot notification: {err:?}");
             }
 

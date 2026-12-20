@@ -24,6 +24,8 @@ use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_to
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, DisplayHandle, Resource as _};
+#[cfg(feature = "dbus")]
+use smithay::utils::Physical;
 use smithay::utils::{Coordinate, Logical, Point, Rectangle, Size, Transform};
 use smithay::wayland::compositor::{send_surface_state, with_states, SurfaceData};
 use smithay::wayland::fractional_scale::with_fractional_scale;
@@ -541,7 +543,11 @@ pub fn baba_is_float_offset(now: Duration, view_height: f64) -> f64 {
 }
 
 #[cfg(feature = "dbus")]
-pub fn show_screenshot_notification(image_path: Option<&Path>) -> anyhow::Result<()> {
+pub fn show_screenshot_notification(
+    image_path: Option<&Path>,
+    size: Size<i32, Physical>,
+    pixels: &[u8],
+) -> anyhow::Result<()> {
     use std::collections::HashMap;
 
     use pango::glib;
@@ -567,6 +573,14 @@ pub fn show_screenshot_notification(image_path: Option<&Path>) -> anyhow::Result
         }
     }
 
+    let mut hints = HashMap::from([
+        ("transient", zvariant::Value::Bool(true)),
+        ("urgency", zvariant::Value::U8(1)),
+    ]);
+    if image_url.is_none() {
+        let preview = screenshot_notification_preview(size, pixels);
+        hints.insert("image-data", zvariant::Value::from(preview));
+    }
     let actions: &[&str] = &[];
 
     conn.call_method(
@@ -581,15 +595,40 @@ pub fn show_screenshot_notification(image_path: Option<&Path>) -> anyhow::Result
             "Screenshot captured",
             "You can paste the image from the clipboard.",
             actions,
-            HashMap::from([
-                ("transient", zvariant::Value::Bool(true)),
-                ("urgency", zvariant::Value::U8(1)),
-            ]),
+            hints,
             -1,
         ),
     )?;
 
     Ok(())
+}
+
+#[cfg(feature = "dbus")]
+fn screenshot_notification_preview(
+    size: Size<i32, Physical>,
+    pixels: &[u8],
+) -> zbus::zvariant::Structure<'static> {
+    // Limit the D-Bus image to a thumbnail while keeping the screenshot's aspect ratio.
+    const MAX_DIMENSION: f64 = 128.;
+    let source_width = f64::from(size.w);
+    let source_height = f64::from(size.h);
+    let scale = (MAX_DIMENSION / source_width.max(source_height)).min(1.);
+    let width = (source_width * scale).round().max(1.) as i32;
+    let height = (source_height * scale).round().max(1.) as i32;
+    let stride = width * 4;
+
+    let mut preview = Vec::with_capacity((stride * height) as usize);
+    for y in 0..height {
+        let source_y = ((f64::from(y) + 0.5) * source_height / f64::from(height)) as usize;
+        for x in 0..width {
+            let source_x = ((f64::from(x) + 0.5) * source_width / f64::from(width)) as usize;
+            let offset = (source_y * size.w as usize + source_x) * 4;
+            preview.extend_from_slice(&pixels[offset..offset + 4]);
+        }
+    }
+
+    // The notification spec expects width, height, stride, alpha, bit depth, channels, and pixels.
+    (width, height, stride, true, 8, 4, preview).into()
 }
 
 #[inline(never)]
