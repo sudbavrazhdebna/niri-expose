@@ -29,7 +29,6 @@ const CAPTION_GAP: f64 = 6.;
 pub(super) const WINDOW_GAP: f64 = 16.;
 const MAX_THUMBNAIL_SCALE: f64 = 1.;
 const SINGLETON_ROW_PENALTY: f64 = 0.125;
-const MIXED_PAIR_MIN_SCALE_RATIO: f64 = 0.85;
 const HOVER_SCALE: f64 = 0.02;
 const HOVER_DURATION_MS: u64 = 180;
 // Vertical touchpad movement for the full Exposé transition.
@@ -1307,30 +1306,28 @@ fn mixed_pair_rows(
         return None;
     }
 
-    // Try leaving either large window on its own row. Prefer keeping opening order
-    // when the layouts fit at the same scale.
+    // Pair the small window with the narrower large window to balance the row widths.
+    // Keep opening order when the widths are equal.
     let outer_pair = [first, last];
-    [
+    let (single, rows) = [
         (0, [&sizes[..1], &sizes[1..]]),
         (2, [&sizes[..2], &sizes[2..]]),
         (1, [&outer_pair[..], &sizes[1..2]]),
     ]
     .into_iter()
     .filter(|(single, _)| *single != small)
-    .map(|(single, rows)| {
-        let scale = scale_for_rows(&rows, available, gap, caption_space);
-        (single, rows, scale)
-    })
-    .filter(|(_, _, scale)| *scale > 0.)
-    .min_by(|(_, _, a), (_, _, b)| b.total_cmp(a))
-    .map(|(single, rows, scale)| {
-        let mut arrangement = Arrangement::rows(&rows, scale, gap, caption_space);
-        if single == 1 {
-            // Return targets in opening order even when the first and last windows share a row.
-            arrangement.rects.swap(1, 2);
-        }
-        arrangement
-    })
+    .min_by(|(a, _), (b, _)| sizes[*b].w.total_cmp(&sizes[*a].w))?;
+
+    let scale = scale_for_rows(&rows, available, gap, caption_space);
+    if scale <= 0. {
+        return None;
+    }
+    let mut arrangement = Arrangement::rows(&rows, scale, gap, caption_space);
+    if single == 1 {
+        // Return targets in opening order even when the first and last windows share a row.
+        arrangement.rects.swap(1, 2);
+    }
+    Some(arrangement)
 }
 
 /// Compare ordered rows and small side groups at a common scale capped at native size.
@@ -1483,19 +1480,18 @@ pub(super) fn arrange(
         .chain(&mixed_pair)
         .map(|candidate| candidate.scale)
         .fold(row_scale, f64::max);
-    let min_scale = |ratio| {
-        if max_scale == MAX_THUMBNAIL_SCALE {
-            max_scale
-        } else {
-            max_scale * ratio
-        }
+    let min_scale = if max_scale == MAX_THUMBNAIL_SCALE {
+        max_scale
+    } else {
+        max_scale * 0.95
     };
     let mut best = mixed_pair
-        .filter(|candidate| candidate.scale >= min_scale(MIXED_PAIR_MIN_SCALE_RATIO))
+        // Keep thumbnails at native size when a layout can fit them at that size.
+        .filter(|candidate| max_scale < MAX_THUMBNAIL_SCALE || candidate.scale == max_scale)
         .unwrap_or_else(|| {
             candidates
                 .into_iter()
-                .filter(|candidate| candidate.scale >= min_scale(0.95))
+                .filter(|candidate| candidate.scale >= min_scale)
                 .min_by(|a, b| {
                     a.penalty(available, caption_space)
                         .total_cmp(&b.penalty(available, caption_space))
@@ -1596,15 +1592,13 @@ mod tests {
     }
 
     #[test]
-    fn small_window_does_not_take_a_row_above_two_large_windows() {
+    fn mixing_a_pair_does_not_shrink_windows_that_fit_at_native_size() {
         let area = Rectangle::from_size((1280., 720.).into());
-        let sizes = [(240., 160.).into(), (1000., 800.).into(), (1000., 800.).into()];
+        let sizes = [(100., 100.).into(), (300., 400.).into(), (300., 400.).into()];
         let rects = arrange(&sizes, area, WINDOW_GAP, true);
-        assert!((rects[1].loc.y - rects[2].loc.y).abs() < 1e-9);
-        assert!(rects[0].loc.y > rects[1].loc.y);
-        assert_eq!(neighbor(&rects, 1, ExposeDirection::Right), Some(2));
-        assert_eq!(neighbor(&rects, 2, ExposeDirection::Down), Some(0));
-        assert_eq!(neighbor(&rects, 0, ExposeDirection::Up), Some(2));
+        for (rect, size) in rects.iter().zip(sizes) {
+            assert_eq!(rect.size, size);
+        }
     }
 
     #[test]
@@ -1613,7 +1607,7 @@ mod tests {
 
         for area_size in [(1280., 720.), (1920., 1080.), (3440., 1440.)] {
             let area = Rectangle::from_size(area_size.into());
-            let wide = area.size.upscale(0.99);
+            let wide = Size::from((area.size.w * 0.9, area.size.h * 0.99));
             let small = area.size.upscale(0.2);
             for small_idx in 0..3 {
                 let mut sizes = [wide; 3];
