@@ -11,8 +11,8 @@ use smithay::output::Output;
 use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
 
 use super::expose::{
-    caption_alpha, caption_fade, update_window_hover, window_gap, ExposeHover, ExposeWindow,
-    WINDOW_GAP,
+    caption_alpha, caption_fade, update_window_hover, window_gap, windows_in_render_order,
+    ExposeHover, ExposeWindow, WINDOW_GAP,
 };
 use super::insert_hint_element::{InsertHintElement, InsertHintRenderElement};
 use super::scrolling::{Column, ColumnWidth};
@@ -1851,12 +1851,12 @@ impl<W: LayoutElement> Monitor<W> {
             }
             let progress = expose.animation.clamped_value();
             let gap = window_gap(expose.area, expose.windows.len(), WINDOW_GAP);
-            let window = expose.windows.iter().rev().find(|window| {
-                window.render_geometry(progress, gap).contains(pos_within_output)
-            })?;
-            let win = self.windows().find(|win| *win.id() == window.id)?;
+            let (_, _, tile) = windows_in_render_order(self.workspaces.iter(), &expose.windows)
+                .find(|(_, window, _)| {
+                    window.render_geometry(progress, gap).contains(pos_within_output)
+                })?;
             return Some((
-                win,
+                tile.window(),
                 HitType::Activate {
                     is_tab_indicator: false,
                 },
@@ -1994,15 +1994,8 @@ impl<W: LayoutElement> Monitor<W> {
                 settings,
             );
             let gap = window_gap(expose.area, expose.windows.len(), WINDOW_GAP);
-            for (idx, window) in expose.windows.iter().enumerate().rev() {
-                let Some(tile) = self
-                    .workspaces
-                    .iter()
-                    .flat_map(|ws| ws.tiles())
-                    .find(|tile| *tile.window().id() == window.id)
-                else {
-                    continue;
-                };
+            let windows = windows_in_render_order(self.workspaces.iter(), &expose.windows);
+            for (idx, window, tile) in windows {
                 let geo = window.render_geometry(progress, gap);
                 if let Some(caption) = window.render_caption(
                     ctx.r(),

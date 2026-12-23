@@ -2400,17 +2400,18 @@ impl<W: LayoutElement> Layout<W> {
         output: &Output,
         pos_within_output: Point<f64, Logical>,
     ) -> Option<(&W, HitType)> {
-        if self.is_all_outputs_expose_on_output(output) {
-            if let Some(expose) = &self.all_outputs_expose {
-                let id = expose.window_under(pos_within_output)?;
-                let win = self.windows().find(|(_, win)| win.id() == id)?.1;
-                return Some((
-                    win,
-                    HitType::Activate {
-                        is_tab_indicator: false,
-                    },
-                ));
-            }
+        if let Some(expose) = self
+            .all_outputs_expose
+            .as_ref()
+            .filter(|expose| expose.output == *output)
+        {
+            let win = self.all_outputs_expose_window_under(expose, pos_within_output)?;
+            return Some((
+                win,
+                HitType::Activate {
+                    is_tab_indicator: false,
+                },
+            ));
         }
         let mon = self.monitor_for_output(output)?;
         mon.window_under(pos_within_output)

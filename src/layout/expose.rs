@@ -12,6 +12,8 @@ use smithay::output::Output;
 use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
 
 use super::monitor::{MonitorInnerRenderElement, MonitorRenderElement};
+use super::tile::Tile;
+use super::workspace::Workspace;
 use super::{Layout, LayoutElement};
 use crate::animation::{Animation, Clock, Curve};
 use crate::input::swipe_tracker::SwipeTracker;
@@ -259,6 +261,28 @@ pub(super) fn update_window_hover<I>(
     }
 }
 
+pub(super) fn windows_in_render_order<'a, W: LayoutElement + 'a>(
+    workspaces: impl Iterator<Item = &'a Workspace<W>>,
+    windows: &'a [ExposeWindow<W::Id>],
+) -> impl Iterator<Item = (usize, &'a ExposeWindow<W::Id>, &'a Tile<W>)> {
+    // Keep the workspace stack while thumbnails overlap. Hidden tabs and floating windows
+    // hidden by fullscreen still get previews, behind the windows that are visible on the desktop.
+    workspaces
+        .flat_map(|ws| {
+            [true, false].into_iter().flat_map(move |visible| {
+                ws.tiles_with_render_positions()
+                    .filter(move |&(_, _, shown)| shown == visible)
+            })
+        })
+        .filter_map(move |(tile, _, _)| {
+            let (idx, window) = windows
+                .iter()
+                .enumerate()
+                .find(|(_, window)| &window.id == tile.window().id())?;
+            Some((idx, window, tile))
+        })
+}
+
 #[derive(Debug)]
 pub(super) struct AllOutputsExpose<I> {
     pub(super) output: Output,
@@ -336,19 +360,6 @@ impl<I> AllOutputsExpose<I> {
     {
         self.windows.iter().any(|window| &window.id == id)
     }
-
-    pub(super) fn window_under(&self, pos: Point<f64, Logical>) -> Option<&I> {
-        if !self.open {
-            return None;
-        }
-        let progress = self.progress.value();
-        let gap = window_gap(self.area, self.windows.len(), WINDOW_GAP);
-        self.windows
-            .iter()
-            .rev()
-            .find(|window| window.render_geometry(progress, gap).contains(pos))
-            .map(|window| &window.id)
-    }
 }
 
 impl<W: LayoutElement> Layout<W> {
@@ -415,6 +426,29 @@ impl<W: LayoutElement> Layout<W> {
         self.all_outputs_expose
             .as_ref()
             .is_some_and(|expose| expose.output == *output)
+    }
+
+    fn all_outputs_expose_windows_in_render_order<'a>(
+        &'a self,
+        expose: &'a AllOutputsExpose<W::Id>,
+    ) -> impl Iterator<Item = (usize, &'a ExposeWindow<W::Id>, &'a Tile<W>)> {
+        let workspaces = self.monitors().flat_map(|mon| mon.workspaces.iter());
+        windows_in_render_order(workspaces, &expose.windows)
+    }
+
+    pub(super) fn all_outputs_expose_window_under<'a>(
+        &'a self,
+        expose: &'a AllOutputsExpose<W::Id>,
+        pos: Point<f64, Logical>,
+    ) -> Option<&'a W> {
+        if !expose.open {
+            return None;
+        }
+        let progress = expose.progress.value();
+        let gap = window_gap(expose.area, expose.windows.len(), WINDOW_GAP);
+        self.all_outputs_expose_windows_in_render_order(expose)
+            .find(|(_, window, _)| window.render_geometry(progress, gap).contains(pos))
+            .map(|(_, _, tile)| tile.window())
     }
 
     pub fn toggle_expose_all_outputs(&mut self) {
@@ -943,14 +977,7 @@ impl<W: LayoutElement> Layout<W> {
                 settings,
             );
             let gap = window_gap(expose.area, expose.windows.len(), WINDOW_GAP);
-            for (idx, window) in expose.windows.iter().enumerate().rev() {
-                let Some(tile) = self
-                    .workspaces()
-                    .flat_map(|(_, _, ws)| ws.tiles())
-                    .find(|tile| *tile.window().id() == window.id)
-                else {
-                    continue;
-                };
+            for (idx, window, tile) in self.all_outputs_expose_windows_in_render_order(expose) {
                 let rect = window.render_geometry(progress, gap);
                 if let Some(caption) = window.render_caption(
                     ctx.r(),

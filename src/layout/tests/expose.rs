@@ -1,4 +1,5 @@
 use niri_config::animations::{Curve, EasingParams, Kind};
+use smithay::backend::renderer::element::Element as _;
 
 use super::*;
 
@@ -168,6 +169,106 @@ fn expose_focus_ring_can_override_window_rules_on_both_grids() {
                 layout.update_config(&config);
                 assert_eq!(count_elements(&mut layout), default_count);
             }
+        })
+        .unwrap();
+}
+
+#[test]
+fn expose_preserves_floating_window_stacking_during_transitions() {
+    let mut config = Config::default();
+    config.layout.border.off = false;
+    config.expose.show_icons = false;
+    config.expose.show_titles = false;
+    config.animations.expose_open_close.0.kind = Kind::Easing(EasingParams {
+        duration_ms: 1000,
+        curve: Curve::Linear,
+    });
+    let mut floating = TestWindowParams::new(1);
+    // The floating window opens first, so opening order disagrees with desktop stacking.
+    floating.is_floating = true;
+    let mut layout = check_ops_with_options(
+        Options::from_config(&config),
+        [
+            Op::AddOutput(1),
+            Op::AddWindow { params: floating },
+            Op::AddWindow {
+                params: TestWindowParams::new(2),
+            },
+            Op::CompleteAnimations,
+        ],
+    );
+    layout.focus_tiling();
+    let output = layout.active_output().unwrap().clone();
+    let (_, tiled_pos, _) = layout
+        .workspaces()
+        .flat_map(|(_, _, ws)| ws.tiles_with_render_positions())
+        .find(|(tile, _, _)| tile.window().id() == &2)
+        .unwrap();
+    layout.move_floating_window(
+        Some(&1),
+        PositionChange::SetFixed(tiled_pos.x + 10.),
+        PositionChange::SetFixed(tiled_pos.y + 10.),
+        false,
+    );
+
+    let mut backend = crate::backend::headless::Headless::new();
+    backend.add_renderer().unwrap();
+    backend
+        .with_primary_renderer(|renderer| {
+            // Test windows render only their borders. The element IDs identify the windows
+            // even as the transition changes their positions and sizes.
+            let mut render = |layout: &mut Layout<TestWindow>| {
+                layout.update_render_elements(Some(&output));
+                let mut elements = Vec::new();
+                layout.render_workspaces_for_output(
+                    RenderCtx {
+                        renderer,
+                        target: crate::render_helpers::RenderTarget::Output,
+                        xray: None,
+                    },
+                    &output,
+                    false,
+                    &mut |elem| elements.push((elem.id().clone(), elem.geometry(1.0.into()))),
+                );
+                elements
+            };
+            let desktop = render(&mut layout);
+            let [(floating, _), (tiled, _)] = desktop.as_slice() else {
+                panic!("expected one border per window, got {desktop:?}");
+            };
+
+            let mut check_frame = |layout: &mut Layout<TestWindow>, check_hit: bool| {
+                let elements = render(layout);
+                let [(front, front_rect), (back, back_rect)] = elements.as_slice() else {
+                    panic!("expected one border per window, got {elements:?}");
+                };
+                assert_eq!((front, back), (floating, tiled));
+                let overlap = front_rect.intersection(*back_rect).unwrap();
+                if check_hit {
+                    let pos = center(overlap.to_f64().to_logical(1.));
+                    let (window, _) = layout.window_under(&output, pos).unwrap();
+                    assert_eq!(window.id(), &1);
+                }
+            };
+
+            layout.open_expose();
+            Op::AdvanceAnimations { msec_delta: 5 }.apply(&mut layout);
+            check_frame(&mut layout, true);
+            Op::AdvanceAnimations { msec_delta: 1000 }.apply(&mut layout);
+            layout.close_expose();
+            Op::AdvanceAnimations { msec_delta: 995 }.apply(&mut layout);
+            check_frame(&mut layout, false);
+            Op::CompleteAnimations.apply(&mut layout);
+
+            assert!(layout.all_outputs_expose_gesture_begin(true));
+            assert!(layout.all_outputs_expose_gesture_update(-0.5, Duration::ZERO));
+            check_frame(&mut layout, true);
+            assert!(layout.all_outputs_expose_gesture_update(-99.5, Duration::from_secs(1)));
+            assert!(layout.all_outputs_expose_gesture_end(Duration::from_secs(2), false, None));
+            Op::AdvanceAnimations { msec_delta: 1000 }.apply(&mut layout);
+            assert!(layout.all_outputs_expose_gesture_begin(false));
+            assert!(layout.all_outputs_expose_gesture_update(99.5, Duration::from_secs(3)));
+            check_frame(&mut layout, true);
         })
         .unwrap();
 }
